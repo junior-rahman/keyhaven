@@ -7,3 +7,5 @@ pub mod keys;
 pub mod manifest;
 pub mod policy;
 pub mod sites;
+pub mod store;
+pub mod vault;
