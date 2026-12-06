@@ -22,6 +22,11 @@ impl std::fmt::Debug for Secret {
         f.write_str("[hidden]")
     }
 }
+impl std::fmt::Display for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[hidden]")
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,6 +148,22 @@ impl ItemPayload {
     }
 }
 
+const MIN_PADDED_ITEM_BYTES: usize = 256;
+
+/// Serializes an item payload to JSON and pads with trailing ASCII spaces to a power-of-two
+/// bucket (minimum 256 bytes) to reduce ciphertext length leakage.
+pub fn encode_padded(item: &ItemPayload) -> Result<Zeroizing<Vec<u8>>, serde_json::Error> {
+    let mut buf = Zeroizing::new(serde_json::to_vec(item)?);
+    let target = buf.len().max(MIN_PADDED_ITEM_BYTES).next_power_of_two();
+    buf.resize(target, b' ');
+    Ok(buf)
+}
+
+/// Decodes a padded item payload JSON buffer produced by `encode_padded`.
+pub fn decode_padded(bytes: &[u8]) -> Result<ItemPayload, serde_json::Error> {
+    serde_json::from_slice(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,7 +190,21 @@ mod tests {
         assert!(!format!("{item:?}").contains("CANARY"));
         assert!(format!("{item:?}").contains("[hidden]"));
         let Kind::Login { password: Some(p), .. } = &item.kind else { panic!() };
+        assert!(!format!("{p}").contains("CANARY"));
+        assert_eq!(format!("{p}"), "[hidden]");
         assert_eq!(p.expose(), "CANARY-7f3a9c");
+    }
+
+    #[test]
+    fn padded_json_buckets_and_roundtrips() {
+        let item: ItemPayload = serde_json::from_str(
+            r#"{"type":"login","title":"GitHub","password":"pw","sites":[{"url":"https://github.com"}]}"#,
+        )
+        .unwrap();
+        let padded = encode_padded(&item).unwrap();
+        assert!(padded.len() >= MIN_PADDED_ITEM_BYTES);
+        assert!(padded.len().is_power_of_two());
+        assert_eq!(decode_padded(&padded).unwrap(), item);
     }
 
     #[test]

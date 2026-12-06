@@ -141,9 +141,13 @@ keyhaven/
 5. The KEK wraps a random 32-byte **vault key**. The vault key wraps per-item keys, and each item key encrypts its item body.
 6. AEAD: **XChaCha20-Poly1305**, with a random 24-byte nonce.
 7. AAD strings:
-   - `kh/v1/vault/{vault}` for vault keys.
-   - `kh/v1/itemkey/{vault}/{item}` for item keys.
+   - `kh/v1/vault-key/{vault}` for vault keys wrapped under KEK.
+   - `kh/v1/recovery-vault-key/{vault}` for vault keys wrapped under the Recovery Key.
+   - `kh/v1/device-vault-key/{vault}` for vault keys wrapped under a device unlock key.
+   - `kh/v1/item-key/{vault}/{item}` for item keys.
    - **`kh/v1/item/{vault}/{item}/{ver}`** for item bodies. The version is bound into the AAD.
+   - `kh/v1/doc/{vault}/{name}/{ver}` for sealed documents (`manifest`, `settings`, paired clients).
+   - `kh/v1/audit` for sealed audit entries (MAC key derived via `crypto_kdf` context `KHAUDIT1`).
 8. **Manifest:** a sealed document holding a monotonic counter, `{item_id: (ver, BLAKE2b(row))}`, and the audit head. On open, every row is checked, with three results: Current, RolledBack, or Unknown.
 9. **Quick unlock:** Windows Hello `KeyCredentialManager.RequestSignAsync` signs a stored challenge. `BLAKE2b(signature)` then wraps the vault key, the same approach KeePassXC uses. The prompt goes through `IUserConsentVerifierInterop::RequestVerificationForWindowAsync`, so it attaches to our window.
 10. Every secret buffer uses `Zeroizing<>`. `Secret` prints as `[hidden]` in its Debug and Display output.

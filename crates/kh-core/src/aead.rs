@@ -43,11 +43,20 @@ pub mod aad {
     pub fn vault_key(vault: &str) -> String {
         format!("kh/v1/vault-key/{vault}")
     }
+    pub fn recovery_vault_key(vault: &str) -> String {
+        format!("kh/v1/recovery-vault-key/{vault}")
+    }
+    pub fn device_vault_key(vault: &str) -> String {
+        format!("kh/v1/device-vault-key/{vault}")
+    }
     pub fn item_key(vault: &str, item: &str) -> String {
         format!("kh/v1/item-key/{vault}/{item}")
     }
     pub fn item_body(vault: &str, item: &str, ver: u64) -> String {
         format!("kh/v1/item/{vault}/{item}/{ver}")
+    }
+    pub fn sealed_doc(vault: &str, name: &str, ver: u64) -> String {
+        format!("kh/v1/doc/{vault}/{name}/{ver}")
     }
 }
 

@@ -76,11 +76,17 @@ pub fn decide(caller: Caller, item: Option<&ItemPayload>, action: Action, s: &Se
             }
             let if_item_allows = |allowed: bool| if allowed { Ok(Gate::Presence) } else { Err(Deny::Policy) };
             match action {
-                Search | ReadMeta | Create => Ok(Gate::Open), // creates are rate-limited by the core
-                Update => Ok(Gate::Presence),
+                Search | ReadMeta => Ok(Gate::Open),
+                Create | Update => Ok(Gate::Presence),
                 Fill => if_item_allows(item.is_some_and(|i| i.ai.fill == Ask::Ask)),
                 Totp => if_item_allows(item.is_some_and(|i| i.ai.totp == Ask::Ask)),
-                Reveal => if_item_allows(s.ai_reveal_enabled && item.is_some_and(|i| i.ai.reveal == Ask::Ask)),
+                Reveal => {
+                    if s.strict {
+                        Err(Deny::Policy)
+                    } else {
+                        if_item_allows(s.ai_reveal_enabled && item.is_some_and(|i| i.ai.reveal == Ask::Ask))
+                    }
+                }
             }
         }
     }
@@ -126,8 +132,9 @@ mod tests {
             (AI, Some(&open_all), Totp, &STD, Ok(Gate::Presence)),
             (AI, Some(&open_all), Reveal, &STD, Err(Deny::Policy)), // global switch still off
             (AI, Some(&open_all), Reveal, &reveal_on, Ok(Gate::Presence)),
+            (AI, Some(&open_all), Reveal, &Settings { strict: true, ..reveal_on }, Err(Deny::Policy)),
             (AI, Some(&gh), Update, &STD, Ok(Gate::Presence)),
-            (AI, None, Create, &STD, Ok(Gate::Open)),
+            (AI, None, Create, &STD, Ok(Gate::Presence)),
             (AI, None, Search, &ai_off, Err(Deny::AiOff)),
             (read_only, Some(&gh), Fill, &STD, Err(Deny::Scope)),
             (read_only, None, Create, &STD, Err(Deny::Scope)),
@@ -167,6 +174,7 @@ mod tests {
                         );
                     }
                 }
+                assert_ne!(decide(AI, None, Create, &s), Ok(Gate::Open), "AI Create");
             }
         }
     }
