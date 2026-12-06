@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/kh-core", "crates/kh-win", "crates/kh-ffi"]
+exclude = ["crates/kh-core/fuzz"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"   # kh-win overrides this locally; every unsafe block needs a // SAFETY: comment

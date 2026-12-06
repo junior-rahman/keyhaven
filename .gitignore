@@ -4,3 +4,5 @@ dist/
 *.token
 *.kh
 .env*
+crates/kh-core/fuzz/corpus/
+crates/kh-core/fuzz/artifacts/
