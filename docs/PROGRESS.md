@@ -22,3 +22,18 @@ One section per phase of `docs/PLAN.md` §13. Tick a criterion only with evidenc
 | PROGRESS.md and DECISIONS.md | ✅ | This file, `docs/DECISIONS.md` |
 
 **Phase 0 is not done until the CI run is green on both runners.** Add the run link here when it is.
+
+## Phase 1: `kh-core` SQLite vault, manifest, audit, proptest & fuzzing
+
+**Exit criterion:** Vectors pass. Rollback and truncation tests pass. Fuzz the parsers for 10 min with no crashes (`docs/PLAN.md` §13).
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| KDF/AEAD vectors (`test-vectors/v1.json`) pass untouched | ✅ | `cargo test --workspace`: `aead::tests::kdf_matches_libsodium`, `aead::tests::aead_matches_libsodium_and_fails_closed` (`test-vectors/v1.json` unchanged) |
+| Argon2 bounds (floor & ceiling) and salt length refused | ✅ | `aead::tests::weak_parameters_are_refused`, `keys::tests::kdf_bounds_and_salt_length_enforced`, `vault_integration::weak_argon2_params_refused_on_create_and_open` |
+| Vault create / open / unlock / recovery unlock / lock + SQLite CRUD | ✅ | `crates/kh-core/src/store.rs` + `vault.rs`: `vault_integration::create_unlock_lock_and_default_256mib_kdf`, `crud_roundtrip_and_tombstone_delete`, `sqlite_file_contains_no_plaintext_secrets` |
+| Atomic single-transaction writes + rollback / missing / unknown detection | ✅ | `manifest::tests::an_old_row_put_back_on_disk_is_caught`, `missing_and_unknown_rows_are_caught_by_verify_all`, `vault_integration::restoring_older_row_is_detected_as_rolled_back`, `whole_file_rollback_detected_via_min_manifest_counter` |
+| Audit hash-chain truncation and middle-edit detection | ✅ | `audit::tests::chain_detects_edits_and_truncation`, `vault_integration::audit_truncation_and_middle_tampering_detected` |
+| `proptest` for item JSON round-trip and `site_matches` | ✅ | `crates/kh-core/tests/proptests.rs`: `item_payload_roundtrip_and_padding`, `site_matches_properties` (2 passed) |
+| `cargo-fuzz` on parsers for 10 min with 0 crashes | ✅ | WSL2 Ubuntu (`aarch64-unknown-linux-gnu`): `cargo +nightly fuzz run fuzz_parsers -- -max_total_time=600 -print_final_stats=1` -> `Done 2251198 runs in 603 second(s)` (`average_exec_per_sec: 3733`, `new_units_added: 12119`, `peak_rss_mb: 567`, 0 crashes) |
+| Full workspace fmt / clippy / tests / `cargo deny` | ✅ | WSL2 Ubuntu: `cargo fmt --all --check` ok; `cargo clippy --workspace --all-targets -- -D warnings` ok; `cargo clippy -p kh_win --target x86_64-pc-windows-msvc --all-targets -- -D warnings` ok; `cargo test --workspace` (18 unit + 2 proptests + 7 integration = 27 passed, 0 failed); `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`) |

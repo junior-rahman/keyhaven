@@ -91,3 +91,43 @@ These are the 25 findings from the kickoff review, in short form. None is fixed 
 | 23 | MCP server connects at startup, defaults the profile to `default`, has no message cap, timeout or parse guard | Phase 3 |
 | 24 | Phase 0 "empty build" can only be proven on a Windows runner | Phase 0 (CI) |
 | 25 | `tokio` `test-util` in normal deps; PSL refresh cadence; stale path comments in file headers | Phase 1 |
+
+## Phase 1
+
+### D-010 AI `Create` and Strict-mode reveal enforced in `policy::decide`
+Resolves kickoff findings #4 and #5:
+- `Caller::Ai` with `Action::Create` now returns `Ok(Gate::Presence)` instead of `Ok(Gate::Open)`, matching `PLAN.md` §4 & §8 (`save_login` requires approval + Hello).
+- `Caller::Ai` with `Action::Reveal` now returns `Err(Deny::Policy)` when `Settings::strict` is `true`, even if `ai_reveal_enabled` and `item.ai.reveal == Ask::Ask`.
+- `policy::tests::no_ai_or_cli_path_reaches_a_secret_without_presence` also asserts AI `Create` never returns `Ok(Gate::Open)`.
+
+### D-011 Argon2id ceiling and 16-byte salt length enforced in `keys.rs`
+Resolves kickoff finding #10:
+- `derive_master_key` keeps the existing minimum floor (`>= 65_536` KiB, `>= 3` passes, `alg == "argon2id13"`) and adds upper bounds (`<= 1_048_576` KiB / 1 GiB, `<= 20` passes) to block DoS via synced/tampered headers.
+- `stretch_and_mix` requires decoded `salt.len() == 16` (`SALT_LEN`).
+- `KdfParams::default_new()` generates new vaults with `262_144` KiB (256 MiB), `3` passes, and a random 16-byte base64url salt. `test-vectors/v1.json` is unchanged.
+
+### D-012 Align AAD strings between `aead.rs` and `PLAN.md` §5
+Resolves kickoff finding #15:
+- Kept the existing `aead::aad` prefixes (`kh/v1/vault-key/{vault}`, `kh/v1/item-key/{vault}/{item}`, `kh/v1/item/{vault}/{item}/{ver}`) and added `recovery_vault_key` (`kh/v1/recovery-vault-key/{vault}`), `device_vault_key` (`kh/v1/device-vault-key/{vault}`), and `sealed_doc` (`kh/v1/doc/{vault}/{name}/{ver}`).
+- Updated `docs/PLAN.md` §5 to match `aead.rs` and document `kh/v1/audit` (`KHAUDIT1`).
+
+### D-013 Recovery Key wraps `vault_key` directly; live vs tombstone payload typing
+Clarifies kickoff finding #13:
+- `Vault::create` generates a 16-byte `secret_key` (mixed with Argon2id(password) via BLAKE2b to derive KEK) and a separate 32-byte `recovery_key` wrapping `vault_key` under `aad::recovery_vault_key(&vault_id)`.
+- Soft-deleted items (`deleted = 1`) encrypt a padded `{"deleted":true}` tombstone payload under `aad::item_body` so flipping `deleted` on disk without updating the manifest and ciphertext fails validation on unlock.
+
+### D-014 `Secret` implements `Display` (`[hidden]`) and `ItemPayload` uses power-of-two JSON padding
+Resolves kickoff findings #14 and #18:
+- `Secret` implements `Display` returning `"[hidden]"` (matching `Debug`). `Secret: Serialize` remains strictly confined to `kh-core` sealing (`encode_padded` / `seal`).
+- `item::encode_padded` serializes `ItemPayload` into `Zeroizing<Vec<u8>>` and pads with trailing ASCII spaces (`b' '`) to `len.max(256).next_power_of_two()` before AEAD sealing.
+
+### D-015 Manifest detects missing rows and optional external counter floor
+Resolves kickoff finding #8:
+- Added `RowCheck::Missing` and `Manifest::verify_all` so deleted SQLite rows (and planted `Unknown` or stale `RolledBack` rows) fail `Vault::unlock`.
+- `Vault::unlock` and `Vault::unlock_with_recovery_key` accept `min_manifest_counter: Option<u64>` so hosts/sync clients can store the highest seen manifest counter externally and catch whole-file DB rollback.
+
+### D-016 Dependency hygiene and `url 2.5.9` security update
+Resolves kickoff finding #25 and current `cargo-deny` advisories:
+- Moved `tokio` `"test-util"` feature to `[dev-dependencies]` in `crates/kh-core/Cargo.toml` and added pinned `proptest = "1.12.0"` and `tempfile = "3.27.0"`.
+- Bumped `url` (`2.5.8 -> 2.5.9`) for `RUSTSEC-2026-0592` (`Url::origin()` stack overflow on nested `blob:` URLs) and updated `pin-project-lite` (`0.2.17 -> 0.2.19`, un-yanked).
+- Added `crates/kh-core/fuzz` (excluded from workspace, `corpus/` and `artifacts/` gitignored) and ran the 10-minute `cargo-fuzz` check in WSL2 Ubuntu `aarch64-unknown-linux-gnu` since `cargo-fuzz` on Windows requires x86-64 MSVC.
