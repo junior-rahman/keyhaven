@@ -1,8 +1,8 @@
 // crates/kh-crypto/src/keys.rs
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use blake2::Blake2bMac;
-use blake2::digest::{KeyInit, Mac, consts::U32};
+use blake2::digest::{Digest, KeyInit, Mac, consts::U32};
+use blake2::{Blake2b, Blake2bMac};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
@@ -83,6 +83,17 @@ pub fn derive_subkey(parent: &Key, id: u64, context: &[u8; 8]) -> Key {
 
 pub const VAULT_CONTEXT: &[u8; 8] = b"KHVAULT1";
 
+/// Derives the 32-byte device quick-unlock key from a Windows Hello / Biometric signature.
+pub fn derive_device_unlock_key(hello_signature: &[u8]) -> Result<Key, CryptoError> {
+    if hello_signature.is_empty() {
+        return Err(CryptoError::Params);
+    }
+    let mut hasher = Blake2b::<U32>::new();
+    hasher.update(b"kh/v1/device-unlock/");
+    hasher.update(hello_signature);
+    Ok(Zeroizing::new(hasher.finalize().into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +115,14 @@ mod tests {
         let bad_salt =
             KdfParams { alg: "argon2id13".into(), passes: 3, memory_kib: 65_536, salt: B64.encode([1u8; 8]) };
         assert!(matches!(derive_master_key("x", &[0; 16], &bad_salt), Err(CryptoError::Params)));
+    }
+
+    #[test]
+    fn device_unlock_key_derivation_is_domain_separated_and_rejects_empty() {
+        assert!(matches!(derive_device_unlock_key(&[]), Err(CryptoError::Params)));
+        let k1 = derive_device_unlock_key(b"sig-1").unwrap();
+        let k2 = derive_device_unlock_key(b"sig-2").unwrap();
+        assert_ne!(k1, k2);
+        assert_eq!(k1, derive_device_unlock_key(b"sig-1").unwrap());
     }
 }

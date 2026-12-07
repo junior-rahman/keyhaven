@@ -182,11 +182,11 @@ Test vectors: `crates/kh-core/test-vectors/v1.json` was generated with libsodium
 - **Pipe:** `\\.\pipe\keyhaven-{user-SID}`.
   - Created with `first_pipe_instance(true)` and a DACL that grants only the current user's SID.
   - Messages are line-delimited JSON-RPC, at most 64 KiB per message.
-- **Handshake:**
+- **Handshake (pre-auth framing, not post-auth methods):**
   1. The client sends `hello.start{profile, clientNonce}`.
   2. The core replies `{coreNonce, coreProof = HMAC(token, "kh/v1/core"‖cN‖kN)}`.
   3. The client checks that proof with a constant-time compare.
-  4. The client sends `hello.finish{clientProof = HMAC(token, "kh/v1/client"‖kN‖cN)}`.
+  4. The client sends `hello.finish{clientProof = HMAC(token, "kh/v1/client"‖cN‖kN)}`.
 - **Pipe methods (complete list):**
   - `items.search`
   - `fill.request`

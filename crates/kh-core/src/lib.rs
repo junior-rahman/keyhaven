@@ -1,6 +1,7 @@
 pub mod aead;
 pub mod approvals;
 pub mod audit;
+pub mod generator;
 pub mod handshake;
 pub mod item;
 pub mod keys;

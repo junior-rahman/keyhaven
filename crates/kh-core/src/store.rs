@@ -138,6 +138,14 @@ pub fn load_vault(conn: &Connection) -> Result<VaultRow, StoreError> {
     Ok(first)
 }
 
+pub fn update_vault_device_vk(conn: &Connection, vault_id: &str, device_vk: Option<&str>) -> Result<(), StoreError> {
+    let changed = conn.execute("UPDATE vault SET device_vk = ?1 WHERE id = ?2", params![device_vk, vault_id])?;
+    if changed == 0 {
+        return Err(StoreError::NotFound);
+    }
+    Ok(())
+}
+
 pub fn upsert_item(conn: &Connection, row: &ItemRow) -> Result<(), StoreError> {
     let ver = to_sql_ver(row.ver)?;
     let deleted: i64 = if row.deleted { 1 } else { 0 };

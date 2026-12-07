@@ -1,6 +1,6 @@
 use kh_core::audit::AuditError;
 use kh_core::item::{AiPolicy, Ask, Creator, ItemPayload, Kind, Match, Secret, SiteRule};
-use kh_core::keys::{CryptoError, KdfParams};
+use kh_core::keys::{CryptoError, KdfParams, derive_device_unlock_key};
 use kh_core::manifest::RowCheck;
 use kh_core::store::Store;
 use kh_core::vault::{Vault, VaultError};
@@ -376,4 +376,52 @@ fn sqlite_file_contains_no_plaintext_secrets() {
     ] {
         assert!(!text.contains(canary), "plaintext canary leaked into SQLite file: {canary}");
     }
+}
+
+#[test]
+fn quick_unlock_sealed_docs_and_audit_reader_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("vault.kh");
+    let created = Vault::create(Store::create_file(&db_path).unwrap(), "pw", Some(fast_kdf())).unwrap();
+    let mut vault = created.vault;
+
+    assert!(!vault.has_quick_unlock().unwrap());
+    let device_key = derive_device_unlock_key(b"tpm-hello-signature-bytes").unwrap();
+    vault.enable_quick_unlock(&device_key).unwrap();
+    assert!(vault.has_quick_unlock().unwrap());
+
+    // Store and update a sealed document (settings/profiles).
+    assert_eq!(vault.get_sealed_doc("settings").unwrap(), None);
+    let v1 = vault.put_sealed_doc("settings", br#"{"strict":false}"#).unwrap();
+    assert_eq!(v1, 1);
+    let v2 = vault.put_sealed_doc("settings", br#"{"strict":true}"#).unwrap();
+    assert_eq!(v2, 2);
+    assert_eq!(&vault.get_sealed_doc("settings").unwrap().unwrap()[..], br#"{"strict":true}"#);
+
+    // Manifest name cannot be overwritten via put_sealed_doc / get_sealed_doc.
+    assert!(matches!(vault.put_sealed_doc("manifest", b"{}"), Err(VaultError::Validation(_))));
+    assert!(matches!(vault.get_sealed_doc("manifest"), Err(VaultError::Validation(_))));
+
+    // Read decrypted audit entries newest-first.
+    let audit = vault.read_audit_entries(10).unwrap();
+    assert_eq!(audit.len(), 4); // vault.create, quick_unlock.enable, doc.put v1, doc.put v2
+    assert_eq!(audit[0].entry["type"], "doc.put");
+    assert_eq!(audit[3].entry["type"], "vault.create");
+
+    // Reopen and unlock via device key.
+    drop(vault);
+    let mut reopened = Vault::open(Store::open_file(&db_path).unwrap()).unwrap();
+    let wrong_device_key = derive_device_unlock_key(b"other-signature").unwrap();
+    assert!(matches!(
+        reopened.unlock_with_device_key(&wrong_device_key, None),
+        Err(VaultError::Crypto(CryptoError::Tamper))
+    ));
+    reopened.unlock_with_device_key(&device_key, None).unwrap();
+    assert_eq!(&reopened.get_sealed_doc("settings").unwrap().unwrap()[..], br#"{"strict":true}"#);
+
+    // Disable quick unlock -> old device key no longer unlocks.
+    reopened.disable_quick_unlock().unwrap();
+    assert!(!reopened.has_quick_unlock().unwrap());
+    reopened.lock();
+    assert!(matches!(reopened.unlock_with_device_key(&device_key, None), Err(VaultError::Corrupt(_))));
 }

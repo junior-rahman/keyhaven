@@ -5,7 +5,7 @@ use crate::keys::{CryptoError, KdfParams, Key, SUBKEY_KEK, VAULT_CONTEXT, derive
 use crate::manifest::{Manifest, RowCheck};
 use crate::store::{
     ItemRow, SealedDocRow, Store, StoreError, VaultRow, insert_vault, list_items, list_sealed_docs, load_item,
-    load_sealed_doc, load_vault, now_utc_rfc3339, upsert_item, upsert_sealed_doc,
+    load_sealed_doc, load_vault, now_utc_rfc3339, update_vault_device_vk, upsert_item, upsert_sealed_doc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -70,6 +70,13 @@ pub struct ItemMeta {
     pub created_by: Creator,
     pub updated_at: String,
     pub kind: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuditRecord {
+    pub seq: i64,
+    pub at: String,
+    pub entry: serde_json::Value,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -191,6 +198,76 @@ impl Vault {
         let vk_bytes = open(recovery_key, &sealed_vk, &aad::recovery_vault_key(&self.vault_id))?;
         let vault_key = bytes_to_key(&vk_bytes)?;
         self.finish_unlock(vault_key, min_manifest_counter)
+    }
+
+    /// Unlocks the vault using a device-bound key (Windows Hello / Biometric quick unlock).
+    pub fn unlock_with_device_key(
+        &mut self,
+        device_key: &Key,
+        min_manifest_counter: Option<u64>,
+    ) -> Result<(), VaultError> {
+        let header = load_vault(self.store.conn())?;
+        if header.format != VAULT_FORMAT_V1 {
+            return Err(VaultError::UnsupportedFormat(header.format));
+        }
+        let device_vk_json = header.device_vk.ok_or_else(|| VaultError::Corrupt("quick unlock not enabled".into()))?;
+        let sealed_vk: Sealed = serde_json::from_str(&device_vk_json)?;
+        let vk_bytes = open(device_key, &sealed_vk, &aad::device_vault_key(&self.vault_id))?;
+        let vault_key = bytes_to_key(&vk_bytes)?;
+        self.finish_unlock(vault_key, min_manifest_counter)
+    }
+
+    /// Returns whether Windows Hello / Biometric quick unlock is enabled on this vault.
+    pub fn has_quick_unlock(&self) -> Result<bool, VaultError> {
+        Ok(load_vault(self.store.conn())?.device_vk.is_some())
+    }
+
+    /// Enables device quick unlock by wrapping the vault key with `device_key`.
+    pub fn enable_quick_unlock(&mut self, device_key: &Key) -> Result<(), VaultError> {
+        let (vault_key, mut next_manifest) = {
+            let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+            (st.vault_key.clone(), st.manifest.clone())
+        };
+        let sealed_device_vk =
+            serde_json::to_string(&seal(device_key, &vault_key[..], &aad::device_vault_key(&self.vault_id)))?;
+        let now = now_utc_rfc3339();
+        let vault_id = self.vault_id.clone();
+
+        let tx = self.store.conn_mut().transaction().map_err(StoreError::from)?;
+        update_vault_device_vk(&tx, &vault_id, Some(&sealed_device_vk))?;
+        let head = AuditLog::new(&tx, &vault_key)
+            .write(&now, &serde_json::json!({ "type": "vault.quick_unlock.enable", "vault_id": vault_id }))
+            .map_err(VaultError::Audit)?;
+        next_manifest.counter += 1;
+        next_manifest.audit_head = Some((head.seq, head.mac));
+        write_sealed_manifest(&tx, &vault_key, &vault_id, &next_manifest)?;
+        tx.commit().map_err(StoreError::from)?;
+
+        self.unlocked.as_mut().expect("verified unlocked").manifest = next_manifest;
+        Ok(())
+    }
+
+    /// Disables device quick unlock by clearing `device_vk`.
+    pub fn disable_quick_unlock(&mut self) -> Result<(), VaultError> {
+        let (vault_key, mut next_manifest) = {
+            let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+            (st.vault_key.clone(), st.manifest.clone())
+        };
+        let now = now_utc_rfc3339();
+        let vault_id = self.vault_id.clone();
+
+        let tx = self.store.conn_mut().transaction().map_err(StoreError::from)?;
+        update_vault_device_vk(&tx, &vault_id, None)?;
+        let head = AuditLog::new(&tx, &vault_key)
+            .write(&now, &serde_json::json!({ "type": "vault.quick_unlock.disable", "vault_id": vault_id }))
+            .map_err(VaultError::Audit)?;
+        next_manifest.counter += 1;
+        next_manifest.audit_head = Some((head.seq, head.mac));
+        write_sealed_manifest(&tx, &vault_key, &vault_id, &next_manifest)?;
+        tx.commit().map_err(StoreError::from)?;
+
+        self.unlocked.as_mut().expect("verified unlocked").manifest = next_manifest;
+        Ok(())
     }
 
     fn finish_unlock(&mut self, vault_key: Key, min_manifest_counter: Option<u64>) -> Result<(), VaultError> {
@@ -463,6 +540,108 @@ impl Vault {
         tx.commit().map_err(StoreError::from)?;
         Ok(())
     }
+
+    /// Reads and decrypts a named `sealed_doc` (excluding `"manifest"`), verifying its manifest mark.
+    pub fn get_sealed_doc(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
+        if name.is_empty() || name == MANIFEST_DOC_NAME {
+            return Err(VaultError::Validation("invalid sealed_doc name"));
+        }
+        let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+        let Some(row) = load_sealed_doc(self.store.conn(), name)? else {
+            if st.manifest.rows.contains_key(name) {
+                return Err(VaultError::Integrity { id: name.into(), check: RowCheck::Missing });
+            }
+            return Ok(None);
+        };
+        match st.manifest.check(name, row.ver, &row.body) {
+            RowCheck::Current => {}
+            other => return Err(VaultError::Integrity { id: name.into(), check: other }),
+        }
+        let sealed: Sealed = serde_json::from_str(&row.body)?;
+        let pt = open(&st.vault_key, &sealed, &aad::sealed_doc(&self.vault_id, name, row.ver))?;
+        Ok(Some(pt))
+    }
+
+    /// Seals and stores a named `sealed_doc` (e.g. `settings`, `profiles`) in one atomic transaction.
+    pub fn put_sealed_doc(&mut self, name: &str, plaintext: &[u8]) -> Result<u64, VaultError> {
+        if name.is_empty() || name == MANIFEST_DOC_NAME {
+            return Err(VaultError::Validation("invalid sealed_doc name"));
+        }
+        let (vault_key, mut next_manifest) = {
+            let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+            (st.vault_key.clone(), st.manifest.clone())
+        };
+        let existing = load_sealed_doc(self.store.conn(), name)?;
+        if let Some(ref doc) = existing {
+            match next_manifest.check(name, doc.ver, &doc.body) {
+                RowCheck::Current => {}
+                other => return Err(VaultError::Integrity { id: name.into(), check: other }),
+            }
+        }
+        let ver = existing.map(|d| d.ver + 1).unwrap_or(1);
+        let body = serde_json::to_string(&seal(&vault_key, plaintext, &aad::sealed_doc(&self.vault_id, name, ver)))?;
+        let now = now_utc_rfc3339();
+        let vault_id = self.vault_id.clone();
+
+        let tx = self.store.conn_mut().transaction().map_err(StoreError::from)?;
+        upsert_sealed_doc(&tx, &SealedDocRow { name: name.into(), ver, body: body.clone() })?;
+        let head = AuditLog::new(&tx, &vault_key)
+            .write(&now, &serde_json::json!({ "type": "doc.put", "doc_name": name, "ver": ver }))
+            .map_err(VaultError::Audit)?;
+        next_manifest.record(name, ver, &body);
+        next_manifest.audit_head = Some((head.seq, head.mac));
+        write_sealed_manifest(&tx, &vault_key, &vault_id, &next_manifest)?;
+        tx.commit().map_err(StoreError::from)?;
+
+        self.unlocked.as_mut().expect("verified unlocked").manifest = next_manifest;
+        Ok(ver)
+    }
+
+    /// Reads and decrypts the newest `limit` audit entries (newest first).
+    pub fn read_audit_entries(&self, limit: usize) -> Result<Vec<AuditRecord>, VaultError> {
+        let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let seal_key = derive_subkey(&st.vault_key, 1, b"KHAUDIT1");
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self
+            .store
+            .conn()
+            .prepare("SELECT seq, at, body FROM audit ORDER BY seq DESC LIMIT ?1")
+            .map_err(StoreError::from)?;
+        let rows = stmt
+            .query_map([limit_i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .map_err(StoreError::from)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, at, body_json) = row.map_err(StoreError::from)?;
+            let sealed: Sealed = serde_json::from_str(&body_json)?;
+            let pt = open(&seal_key, &sealed, "kh/v1/audit")?;
+            let entry: serde_json::Value = serde_json::from_slice(&pt)?;
+            out.push(AuditRecord { seq, at, entry });
+        }
+        Ok(out)
+    }
+}
+
+fn write_sealed_manifest(
+    conn: &rusqlite::Connection,
+    vault_key: &Key,
+    vault_id: &str,
+    manifest: &Manifest,
+) -> Result<(), VaultError> {
+    let manifest_bytes = Zeroizing::new(serde_json::to_vec(manifest)?);
+    let sealed_manifest = serde_json::to_string(&seal(
+        vault_key,
+        &manifest_bytes,
+        &aad::sealed_doc(vault_id, MANIFEST_DOC_NAME, manifest.counter),
+    ))?;
+    upsert_sealed_doc(
+        conn,
+        &SealedDocRow { name: MANIFEST_DOC_NAME.into(), ver: manifest.counter, body: sealed_manifest },
+    )?;
+    Ok(())
 }
 
 fn verify_row_manifest(manifest: &Manifest, row: &ItemRow) -> Result<(), VaultError> {
