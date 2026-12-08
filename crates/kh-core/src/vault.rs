@@ -597,6 +597,26 @@ impl Vault {
         Ok(ver)
     }
 
+    /// Appends a non-secret audit event in a single atomic transaction (audit + manifest).
+    pub fn append_audit(&mut self, entry: serde_json::Value) -> Result<(), VaultError> {
+        let (vault_key, mut next_manifest) = {
+            let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+            (st.vault_key.clone(), st.manifest.clone())
+        };
+        let now = now_utc_rfc3339();
+        let vault_id = self.vault_id.clone();
+
+        let tx = self.store.conn_mut().transaction().map_err(StoreError::from)?;
+        let head = AuditLog::new(&tx, &vault_key).write(&now, &entry).map_err(VaultError::Audit)?;
+        next_manifest.counter += 1;
+        next_manifest.audit_head = Some((head.seq, head.mac));
+        write_sealed_manifest(&tx, &vault_key, &vault_id, &next_manifest)?;
+        tx.commit().map_err(StoreError::from)?;
+
+        self.unlocked.as_mut().expect("verified unlocked").manifest = next_manifest;
+        Ok(())
+    }
+
     /// Reads and decrypts the newest `limit` audit entries (newest first).
     pub fn read_audit_entries(&self, limit: usize) -> Result<Vec<AuditRecord>, VaultError> {
         let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;

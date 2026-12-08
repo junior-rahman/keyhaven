@@ -1,0 +1,26 @@
+[package]
+name = "kh_ipc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+getrandom = "0.4.3"
+kh_core = { path = "../kh-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+subtle = "2.6.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+zeroize = { version = "1.9.1", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+kh_win = { path = "../kh-win" }
+windows = { version = "0.62.2", features = ["Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

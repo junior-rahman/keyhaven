@@ -15,6 +15,11 @@ pub fn core_proof(token: &[u8], client_nonce: &[u8], core_nonce: &[u8]) -> [u8; 
     mac(token, "kh/v1/core", client_nonce, core_nonce).finalize().into_bytes().into()
 }
 
+/// What the client replies after verifying `core_proof`.
+pub fn client_proof(token: &[u8], client_nonce: &[u8], core_nonce: &[u8]) -> [u8; 32] {
+    mac(token, "kh/v1/client", client_nonce, core_nonce).finalize().into_bytes().into()
+}
+
 /// Constant-time check of the client's answer. A wrong or replayed proof ends the connection.
 pub fn client_proof_ok(token: &[u8], client_nonce: &[u8], core_nonce: &[u8], claimed: &[u8]) -> bool {
     mac(token, "kh/v1/client", client_nonce, core_nonce).verify_slice(claimed).is_ok()
