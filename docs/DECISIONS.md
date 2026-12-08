@@ -190,3 +190,20 @@ Resolves kickoff finding #22:
 ### D-027 Zero-runtime-dependency MV3 extension build and E2E test harness
 - Matching `apps/desktop` under `pnpm-workspace.yaml` `onlyBuiltDependencies: []` (D-007), `apps/extension` compiles pure strict TypeScript to `dist/` via `tsc` (`scripts/build.mjs`) with zero external runtime dependencies or install scripts (`pnpm audit --prod` clean).
 - `crates/kh-native-host/tests/native_host_e2e.rs` tests Native Messaging framing + full IPC/CoreRuntime PSL/look-alike/IP/Strict-mode flows; `apps/extension/test/extension.e2e.test.ts` tests controller/content-guard boundaries and built MV3 manifest invariants under Vitest, alongside an optional unpacked-Chromium runner in `apps/extension/e2e/playwright-runner.mjs`.
+
+## Phase 5
+
+### D-028 `scrypt` verifier hashing and deterministic fake prelogin secret (`services/sync-server`)
+Resolves kickoff finding #12:
+- `services/sync-server` never stores `authVerifier`, `recoveryVerifier`, or raw bearer `accessToken`s: verifiers are hashed with per-account random 16-byte salts via `node:crypto` `scryptSync` and checked with `timingSafeEqual`; sessions store only `SHA-256(token)`.
+- `POST /v1/prelogin` returns deterministic fake Argon2id parameters (`HMAC-SHA256(serverSecret, "kh/v1/fake-prelogin/" || email)[0..16]`) for unknown emails (`serverSecret >= 32` bytes), preventing email enumeration.
+
+### D-029 Zero-knowledge sync API, device approval, and domain-separated recovery login
+Resolves kickoff finding #20:
+- Added `POST /v1/accounts`, `POST /v1/prelogin`, `POST /v1/login`, `POST /v1/devices` (pending device + 8-char SHA-256 hashed approval code with 5-minute TTL), `POST /v1/devices/:deviceId/approve` (requires existing approved device session), `POST /v1/login/recovery`, and `GET /v1/vaults/:vaultId/items?since=` alongside `PUT /v1/vaults/:vaultId/items/:itemId`.
+- Added `kh_core::keys::derive_recovery_auth_verifier` (`BLAKE2b-256("kh/v1/recovery-auth/" || recovery_key)`) so the raw Recovery Key never leaves the client during recovery sign-in.
+
+### D-030 Trait-based core sync (`kh-core::sync`) and `seq` preservation across local edits
+Resolves kickoff finding #21:
+- `Vault::update_item` and `Vault::delete_item` preserve `existing.seq` (`If-Match` cursor of the last server revision seen locally) while bumping `ver`, preventing spurious self-conflicts on synced updates.
+- `kh_core::sync::sync_vault` runs pull-then-push behind `SyncTransport`, stores `{ cursor, synced_ver }` inside sealed doc `"sync_state"`, verifies AEAD ciphertext + `aad::item_key`/`aad::item_body` + rollback bounds before SQLite mutation, and resolves 409/dirty conflicts by preserving the local edit as `"{title} (Conflict copy)"` and accepting the server's authoritative row.
