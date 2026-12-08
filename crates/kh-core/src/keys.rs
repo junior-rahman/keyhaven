@@ -94,6 +94,14 @@ pub fn derive_device_unlock_key(hello_signature: &[u8]) -> Result<Key, CryptoErr
     Ok(Zeroizing::new(hasher.finalize().into()))
 }
 
+/// Derives the server authentication verifier for `/v1/login/recovery` so the raw `recovery_key` never leaves the device.
+pub fn derive_recovery_auth_verifier(recovery_key: &Key) -> Key {
+    let mut hasher = Blake2b::<U32>::new();
+    hasher.update(b"kh/v1/recovery-auth/");
+    hasher.update(&recovery_key[..]);
+    Zeroizing::new(hasher.finalize().into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +132,15 @@ mod tests {
         let k2 = derive_device_unlock_key(b"sig-2").unwrap();
         assert_ne!(k1, k2);
         assert_eq!(k1, derive_device_unlock_key(b"sig-1").unwrap());
+    }
+
+    #[test]
+    fn recovery_auth_verifier_is_domain_separated_from_recovery_key() {
+        let rk = Zeroizing::new([0x5Au8; 32]);
+        let v = derive_recovery_auth_verifier(&rk);
+        assert_ne!(v, rk);
+        assert_eq!(v, derive_recovery_auth_verifier(&rk));
+        let rk2 = Zeroizing::new([0x5Bu8; 32]);
+        assert_ne!(v, derive_recovery_auth_verifier(&rk2));
     }
 }

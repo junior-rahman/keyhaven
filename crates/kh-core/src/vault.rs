@@ -163,6 +163,28 @@ impl Vault {
         Ok(Self { store, vault_id: header.id, unlocked: None })
     }
 
+    /// Initializes a fresh local vault store for an additional device synced to an existing vault.
+    pub fn create_synced_replica(mut store: Store, header: VaultRow, vault_key: Key) -> Result<Self, VaultError> {
+        if header.format != VAULT_FORMAT_V1 {
+            return Err(VaultError::UnsupportedFormat(header.format));
+        }
+        let vault_id = header.id.clone();
+        let now = now_utc_rfc3339();
+        let tx = store.conn_mut().transaction().map_err(StoreError::from)?;
+        insert_vault(&tx, &header)?;
+        let head = AuditLog::new(&tx, &vault_key)
+            .write(&now, &serde_json::json!({ "type": "vault.replica_init", "vault_id": vault_id }))
+            .map_err(VaultError::Audit)?;
+        let manifest = Manifest { counter: 1, rows: BTreeMap::new(), audit_head: Some((head.seq, head.mac)) };
+        write_sealed_manifest(&tx, &vault_key, &vault_id, &manifest)?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(Self { store, vault_id, unlocked: Some(UnlockedState { vault_key, manifest }) })
+    }
+
+    pub fn header(&self) -> Result<VaultRow, VaultError> {
+        Ok(load_vault(self.store.conn())?)
+    }
+
     /// Unlocks the vault using the user's password + 16-byte Secret Key, verifying manifest & audit integrity.
     pub fn unlock(
         &mut self,
@@ -451,7 +473,7 @@ impl Vault {
             id: existing.id,
             vault_id: self.vault_id.clone(),
             ver,
-            seq: None,
+            seq: existing.seq,
             wrapped_key: existing.wrapped_key,
             body,
             deleted: false,
@@ -467,7 +489,7 @@ impl Vault {
         )?;
         self.unlocked.as_mut().expect("verified unlocked").manifest = next_manifest;
 
-        Ok(ItemRecord { id: row.id, ver, seq: None, deleted: false, updated_at: now, payload: payload.clone() })
+        Ok(ItemRecord { id: row.id, ver, seq: existing.seq, deleted: false, updated_at: now, payload: payload.clone() })
     }
 
     /// Soft-deletes an item by writing an encrypted tombstone (`deleted = 1`) and bumping `ver`.
@@ -494,7 +516,7 @@ impl Vault {
             id: existing.id,
             vault_id: self.vault_id.clone(),
             ver,
-            seq: None,
+            seq: existing.seq,
             wrapped_key: existing.wrapped_key,
             body,
             deleted: true,
@@ -616,6 +638,124 @@ impl Vault {
         tx.commit().map_err(StoreError::from)?;
 
         self.unlocked.as_mut().expect("verified unlocked").manifest = next_manifest;
+        Ok(())
+    }
+
+    /// Returns raw encrypted SQLite rows for all items in the vault after verifying their manifest entries.
+    pub fn raw_item_rows(&self) -> Result<Vec<ItemRow>, VaultError> {
+        let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+        let rows = list_items(self.store.conn(), &self.vault_id)?;
+        for row in &rows {
+            verify_row_manifest(&st.manifest, row)?;
+        }
+        Ok(rows)
+    }
+
+    /// Returns the raw encrypted SQLite row for a single item after verifying its manifest entry, if present.
+    pub fn raw_item_row(&self, item_id: &str) -> Result<Option<ItemRow>, VaultError> {
+        let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+        let Some(row) = load_item(self.store.conn(), item_id)? else {
+            return Ok(None);
+        };
+        verify_row_manifest(&st.manifest, &row)?;
+        Ok(Some(row))
+    }
+
+    /// Decrypts and validates a remote ciphertext item without mutating the local store.
+    pub fn decrypt_remote_item(
+        &self,
+        id: &str,
+        ver: u64,
+        wrapped_key: &Sealed,
+        body: &Sealed,
+        deleted: bool,
+    ) -> Result<Option<ItemPayload>, VaultError> {
+        let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+        let key_bytes = open(&st.vault_key, wrapped_key, &aad::item_key(&self.vault_id, id))?;
+        let item_key = bytes_to_key(&key_bytes)?;
+        let pt = open(&item_key, body, &aad::item_body(&self.vault_id, id, ver))?;
+        if deleted {
+            let tomb: Tombstone =
+                serde_json::from_slice(&pt).map_err(|_| VaultError::Corrupt("invalid tombstone payload".into()))?;
+            if !tomb.deleted || decode_padded(&pt).is_ok() {
+                return Err(VaultError::Corrupt("corrupt tombstone marker".into()));
+            }
+            Ok(None)
+        } else {
+            let payload = decode_padded(&pt).map_err(|_| VaultError::Corrupt("invalid item payload".into()))?;
+            payload.validate().map_err(VaultError::Validation)?;
+            Ok(Some(payload))
+        }
+    }
+
+    /// Verifies ciphertext, checks rollback (unless `force_replace`), and atomically stores a synced item row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_synced_item(
+        &mut self,
+        id: &str,
+        seq: i64,
+        ver: u64,
+        wrapped_key: &Sealed,
+        body: &Sealed,
+        deleted: bool,
+        force_replace: bool,
+    ) -> Result<(), VaultError> {
+        if id.is_empty() || ver == 0 {
+            return Err(VaultError::Validation("invalid synced item metadata"));
+        }
+        let _ = self.decrypt_remote_item(id, ver, wrapped_key, body, deleted)?;
+
+        let (vault_key, mut next_manifest) = {
+            let st = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+            (st.vault_key.clone(), st.manifest.clone())
+        };
+        if let Some(existing) = load_item(self.store.conn(), id)? {
+            verify_row_manifest(&next_manifest, &existing)?;
+            if !force_replace && existing.ver > ver {
+                return Err(VaultError::Corrupt(format!(
+                    "rollback refused on {id}: local ver {} > remote ver {ver}",
+                    existing.ver
+                )));
+            }
+        }
+
+        let now = now_utc_rfc3339();
+        let row = ItemRow {
+            id: id.to_string(),
+            vault_id: self.vault_id.clone(),
+            ver,
+            seq: Some(seq),
+            wrapped_key: serde_json::to_string(wrapped_key)?,
+            body: serde_json::to_string(body)?,
+            deleted,
+            updated_at: now.clone(),
+        };
+        self.commit_item_write(
+            &vault_key,
+            &mut next_manifest,
+            &row,
+            &now,
+            serde_json::json!({ "type": "sync.apply", "item_id": id, "ver": ver, "seq": seq }),
+        )?;
+        self.unlocked.as_mut().expect("verified unlocked").manifest = next_manifest;
+        Ok(())
+    }
+
+    /// Records the server-assigned `seq` on a locally encrypted item without altering its ciphertext/manifest.
+    pub fn mark_item_synced(&mut self, id: &str, ver: u64, seq: i64) -> Result<(), VaultError> {
+        let _ = self.unlocked.as_ref().ok_or(VaultError::Locked)?;
+        let tx = self.store.conn_mut().transaction().map_err(StoreError::from)?;
+        let sql_ver = i64::try_from(ver).map_err(|_| VaultError::Corrupt("version overflow".into()))?;
+        let changed = tx
+            .execute(
+                "UPDATE item SET seq = ?1 WHERE id = ?2 AND vault_id = ?3 AND ver = ?4",
+                rusqlite::params![seq, id, self.vault_id, sql_ver],
+            )
+            .map_err(StoreError::from)?;
+        if changed != 1 {
+            return Err(VaultError::ItemNotFound(id.to_string()));
+        }
+        tx.commit().map_err(StoreError::from)?;
         Ok(())
     }
 
