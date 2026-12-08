@@ -29,14 +29,11 @@ export default tseslint.config(
       globals: { ...globals.browser },
     },
   },
-  // TEMPORARY (DECISIONS.md D-008). Hand-off code whose pipe/device responses are still untyped `any`.
-  // Phase 3 (mcp-server) and Phase 7 (relay) replace these with Zod-validated responses and delete this block.
+  // TEMPORARY (DECISIONS.md D-008). Relay responses still untyped `any` until Phase 7.
+  // Phase 3 removed all apps/mcp-server overrides after Zod validation.
   // Do not add files to this list; new code gets the full rule set.
   {
     files: [
-      'apps/mcp-server/src/core-client.ts',
-      'apps/mcp-server/src/tools/fill-login.ts',
-      'apps/mcp-server/src/tools/search-items.ts',
       'services/relay/src/server.ts',
       'services/relay/src/device-link.stub.ts',
     ],

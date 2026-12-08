@@ -1,18 +1,26 @@
-// apps/mcp-server/src/tools/search-items.ts
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import type { CoreClient } from '../core-client.js';
+import type { CoreRpc } from '../core-client.js';
 
 const ItemSummary = z.object({
   id: z.string(),
-  title: z.string(),          // trimmed to 80 chars, control characters stripped by the core
+  title: z.string(), // trimmed to 80 chars, control characters stripped by the core
   site: z.string().nullable(),
   username: z.string().nullable(),
   tags: z.array(z.string()),
   updatedAt: z.string(),
 });
 
-export function registerSearchItems(server: McpServer, core: CoreClient) {
+const SearchOutputSchema = z.object({
+  items: z.array(ItemSummary),
+});
+
+const CoreSearchResponseSchema = z.object({
+  locked: z.boolean().optional(),
+  items: z.array(ItemSummary),
+});
+
+export function registerSearchItems(server: McpServer, core: CoreRpc): void {
   server.registerTool(
     'search_items',
     {
@@ -26,15 +34,23 @@ export function registerSearchItems(server: McpServer, core: CoreClient) {
         site: z.string().max(253).optional().describe('A domain such as github.com'),
         limit: z.number().int().min(1).max(25).default(10),
       }),
-      outputSchema: z.object({ items: z.array(ItemSummary) }),
+      outputSchema: SearchOutputSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async (args): Promise<CallToolResult> => {
-      const res = await core.call('items.search', args);
-      if (res.locked) {
-        return { isError: true, content: [{ type: 'text', text: 'Keyhaven is locked. Ask the user to unlock it in the Keyhaven app.' }] };
+      const raw = await core.call('items.search', args);
+      const parsed = CoreSearchResponseSchema.parse(raw);
+      if (parsed.locked) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'Keyhaven is locked. Ask the user to unlock it in the Keyhaven app.' }],
+        };
       }
-      return { content: [{ type: 'text', text: JSON.stringify({ items: res.items }) }], structuredContent: { items: res.items } };
+      const out = SearchOutputSchema.parse({ items: parsed.items });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(out) }],
+        structuredContent: out,
+      };
     },
   );
 }
