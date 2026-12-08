@@ -207,3 +207,13 @@ Resolves kickoff finding #20:
 Resolves kickoff finding #21:
 - `Vault::update_item` and `Vault::delete_item` preserve `existing.seq` (`If-Match` cursor of the last server revision seen locally) while bumping `ver`, preventing spurious self-conflicts on synced updates.
 - `kh_core::sync::sync_vault` runs pull-then-push behind `SyncTransport`, stores `{ cursor, synced_ver }` inside sealed doc `"sync_state"`, verifies AEAD ciphertext + `aad::item_key`/`aad::item_body` + rollback bounds before SQLite mutation, and resolves 409/dirty conflicts by preserving the local edit as `"{title} (Conflict copy)"` and accepting the server's authoritative row.
+
+## Phase 6
+
+### D-031 Android app, DAL, and browser compatibility matching lives in `kh-ffi` (`crates/kh-ffi`)
+- `crates/kh-ffi` wires UniFFI 0.32.2 directly to `kh_core::vault::Vault` (`Vault::open`, `create_vault`, password/recovery/device-Keystore unlock, search, login creation, password generator, and `match_for_autofill`) with `[lints] workspace = true` (`unsafe_code = "deny"`).
+- Native Android app package + constant-time SHA-256 signing-certificate matching, Digital Asset Links (`assetlinks.json` `delegate_permission/common.get_login_creds` / `common.handle_all_urls`) verification, and allowlisted browser `site_matches` gating execute inside `kh-ffi` (`android_match.rs`) so wrong-signature impersonators and unlisted browsers fail closed in the shared Rust core.
+
+### D-032 Android Gradle/instrumented verification boundary on this host
+- `apps/android` implements Keystore `AES-256-GCM` biometric key binding (`KeystoreDeviceKey.kt`), `AppIdentityVerifier.kt` (`SigningInfo` SHA-256 extraction + `MessageDigest.isEqual`), `KeyhavenAutofillService.kt`, `KeyhavenCredentialProviderService.kt`, `PushApprovalHandler.kt`, adaptive Galaxy Z Fold 7 Compose layouts (`FoldableLayout.kt` via Jetpack `WindowInfoTracker`), JVM unit tests (`AppIdentityVerifierTest.kt`), and AndroidX instrumented tests (`AutofillSecurityInstrumentedTest.kt`).
+- Because JDK, Gradle, and the Android SDK/emulator are not installed on this Windows ARM64 / WSL2 build host, full Rust `kh_ffi` integration tests (`android_autofill_ffi.rs`) verify all Chrome, PSL, look-alike, two-allowlisted-apps, DAL, and wrong-signature-refusal rules on-host, while APK assembly and Android instrumented execution run once JDK + Android SDK / CI Android runner are present.
