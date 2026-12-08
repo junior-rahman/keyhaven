@@ -131,3 +131,32 @@ Resolves kickoff finding #25 and current `cargo-deny` advisories:
 - Moved `tokio` `"test-util"` feature to `[dev-dependencies]` in `crates/kh-core/Cargo.toml` and added pinned `proptest = "1.12.0"` and `tempfile = "3.27.0"`.
 - Bumped `url` (`2.5.8 -> 2.5.9`) for `RUSTSEC-2026-0592` (`Url::origin()` stack overflow on nested `blob:` URLs) and updated `pin-project-lite` (`0.2.17 -> 0.2.19`, un-yanked).
 - Added `crates/kh-core/fuzz` (excluded from workspace, `corpus/` and `artifacts/` gitignored) and ran the 10-minute `cargo-fuzz` check in WSL2 Ubuntu `aarch64-unknown-linux-gnu` since `cargo-fuzz` on Windows requires x86-64 MSVC.
+
+## Phase 2
+
+### D-017 Handshake `clientProof` byte order and pre-auth framing
+Resolves kickoff finding #16:
+- Aligned `docs/PLAN.md` §7 with both `kh_core::handshake::client_proof_ok` and `apps/mcp-server/src/core-client.ts`: `clientProof = HMAC(token, "kh/v1/client" ‖ cN ‖ kN)`.
+- Exported `kh_core::handshake::client_proof` so `kh-ipc` reuses the exact core HMAC implementation without duplicating crypto logic.
+- Documented `hello.start` / `hello.finish` explicitly as pre-auth handshake framing, separate from the 8 post-auth `ALLOWED_METHODS`.
+
+### D-018 Approval broker hardening (`approvals.rs`)
+Resolves kickoff finding #9:
+- `ApprovalRequest` now carries `profile: String` and `ApprovalBroker` rate-limits `per_window` per profile while keeping `max_pending` global.
+- A RAII `PendingGuard` decrements `pending` on drop so cancelled/timed-out futures never leak pending slots.
+- A single `timeout(limits.ttl, ...)` wraps both `ui.ask` and `presence.verify` (45s covers hold + Hello).
+- Added `block_ai_for(duration)` / `is_ai_blocked()` for `"Block AI for 10 minutes"`.
+
+### D-019 Windows pipe DACL, excluded clipboard, and `serde_json 1.0.157`
+Resolves kickoff finding #11 and current RustSec advisories:
+- `kh_win::pipe::create_user_only_pipe` creates `\\.\pipe\keyhaven-{SID}` with `first_pipe_instance` + `reject_remote_clients(true)` and an explicit SDDL DACL `D:P(A;;GA;;;{SID})`, keeping `unsafe` isolated inside `kh-win` (`kh-ipc` and `keyhaven_desktop` stay `unsafe_code = "deny"`).
+- `kh_win::clipboard::copy_secret_excluded` sets `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, and `CanUploadToCloudClipboard = 0`, paired with a 30s `clear_if_matches` timer.
+- Bumped `serde_json` (`1.0.154 -> 1.0.157`) for `RUSTSEC-2026-0650` / `RUSTSEC-2026-0659` (`cargo deny check` clean).
+
+### D-020 `apps/desktop` builds frontend via workspace `typescript` + `withGlobalTauri`
+- Rather than adding bundler/npm dependencies with install scripts (blocked by `pnpm-workspace.yaml` `onlyBuiltDependencies: []`), `apps/desktop` compiles native ES modules directly via workspace `typescript 6.0.3` (`scripts/build.mjs` -> `dist/`) and uses Tauri 2's `"withGlobalTauri": true`.
+- `TauriPrompt` emits `approval:requested` and can only be settled via the in-process `approval_resolve` Tauri command after the UI's 1-second `HoldGate`; `IpcServer` can never settle approvals.
+- Updated `.github/workflows/ci.yml` to install Tauri 2 Linux WebKit/GTK prerequisites on `ubuntu-latest`.
+
+### D-021 `CoreRuntime` lock discipline across async approvals
+- `CoreRuntime` uses `std::sync::Mutex` around `Vault`, `AppSettings`, and `ProfileStore` and never holds the mutex across `.await` of `ApprovalBroker::request`, preventing deadlocks or stale approvals while the user holds & verifies Windows Hello (and re-checking vault lock state after approval).

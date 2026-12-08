@@ -37,3 +37,16 @@ One section per phase of `docs/PLAN.md` §13. Tick a criterion only with evidenc
 | `proptest` for item JSON round-trip and `site_matches` | ✅ | `crates/kh-core/tests/proptests.rs`: `item_payload_roundtrip_and_padding`, `site_matches_properties` (2 passed) |
 | `cargo-fuzz` on parsers for 10 min with 0 crashes | ✅ | WSL2 Ubuntu (`aarch64-unknown-linux-gnu`): `cargo +nightly fuzz run fuzz_parsers -- -max_total_time=600 -print_final_stats=1` -> `Done 2251198 runs in 603 second(s)` (`average_exec_per_sec: 3733`, `new_units_added: 12119`, `peak_rss_mb: 567`, 0 crashes) |
 | Full workspace fmt / clippy / tests / `cargo deny` | ✅ | WSL2 Ubuntu: `cargo fmt --all --check` ok; `cargo clippy --workspace --all-targets -- -D warnings` ok; `cargo clippy -p kh_win --target x86_64-pc-windows-msvc --all-targets -- -D warnings` ok; `cargo test --workspace` (18 unit + 2 proptests + 7 integration = 27 passed, 0 failed); `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`) |
+
+## Phase 2: Tauri desktop app, `kh-ipc` pipe server, peer identity, Hello quick-unlock, approval window
+
+**Exit criterion:** Manual: unlock with Hello. Automated: a pipe squatter is refused, and an unknown binary is refused (`docs/PLAN.md` §13).
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| `kh-core` Phase 2 primitives (approvals hardening, generator, quick unlock, sealed docs, audit reader) | ✅ | `crates/kh-core`: 25 unit + 2 proptests + 8 vault integration tests passing (`cargo test --workspace`) |
+| `kh-win` user-SID DACL pipe, SID lookup, excluded clipboard | ✅ cross-compile / ⏳ Windows run | `crates/kh-win/src/{sid,pipe,clipboard}.rs`; `cargo clippy -p kh_win --target x86_64-pc-windows-msvc --all-targets -- -D warnings` passes with 0 warnings (linking & Windows Hello GUI tests require Windows runner / MSVC) |
+| `kh-ipc` pipe/socket server, mutual HMAC handshake, peer allowlist, 64 KiB cap, 8-method allowlist | ✅ | `crates/kh-ipc/tests/ipc_security.rs` (6/6 passed): `pipe_squatter_is_refused_on_bind_and_client_handshake`, `unknown_binary_is_refused`, `replayed_handshake_proof_is_refused`, `forbidden_pipe_methods_are_refused`, `oversized_frame_over_64kib_is_rejected`, `authenticated_ai_flow_enforces_policy_and_approvals` |
+| `apps/desktop` Tauri 2 backend + TypeScript UI (unlock/setup/Hello, vault list, detail + 30s copy clear, generator, 1s-hold approval modal, AI activity, pairing profiles, settings) | ✅ | `apps/desktop/src-tauri` compiles & passes `clippy -D warnings`; `pnpm --filter @keyhaven/desktop build`, `pnpm -r lint`, `pnpm -r typecheck`, `pnpm -r test` (`src/state.test.ts`: 4/4 passed), `pnpm audit --prod` (`No known vulnerabilities found`) |
+| Full workspace Rust checks + `cargo deny` | ✅ | `cargo fmt --all --check` ok; `cargo clippy --workspace --all-targets -- -D warnings` ok; `cargo test --workspace` (41 passed, 0 failed); `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`) |
+| Manual Windows Hello quick-unlock & Windows named-pipe integration test | ⏳ | Requires Windows MSVC Build Tools / Windows CI runner + interactive TPM/Hello session |

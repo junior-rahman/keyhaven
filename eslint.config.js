@@ -20,8 +20,14 @@ export default tseslint.config(
     },
   },
   {
-    files: ['**/*.js'],
+    files: ['**/*.js', '**/*.mjs'],
     ...tseslint.configs.disableTypeChecked,
+  },
+  {
+    files: ['apps/desktop/src/**/*.ts'],
+    languageOptions: {
+      globals: { ...globals.browser },
+    },
   },
   // TEMPORARY (DECISIONS.md D-008). Hand-off code whose pipe/device responses are still untyped `any`.
   // Phase 3 (mcp-server) and Phase 7 (relay) replace these with Zod-validated responses and delete this block.
