@@ -1973,6 +1973,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh_cli"
+version = "0.1.0"
+dependencies = [
+ "kh_core",
+ "kh_ipc",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "kh_core"
 version = "0.1.0"
 dependencies = [
