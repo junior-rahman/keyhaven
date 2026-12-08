@@ -2039,6 +2039,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh_native_host"
+version = "0.1.0"
+dependencies = [
+ "kh_core",
+ "kh_ipc",
+ "kh_win",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "kh_win"
 version = "0.1.0"
 dependencies = [

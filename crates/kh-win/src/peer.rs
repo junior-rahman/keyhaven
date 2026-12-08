@@ -23,6 +23,12 @@ pub fn identify(pipe: HANDLE) -> Result<Peer> {
     // `pid` is a live, writable u32 that the function fills in.
     unsafe { GetNamedPipeClientProcessId(pipe, &mut pid)? };
     let exe = exe_path(pid)?;
+    let ancestors = parent_chain(pid)?;
+    Ok(Peer { pid, exe, ancestors })
+}
+
+/// Walks the process parent chain upward (up to 8 ancestors) using Toolhelp32.
+pub fn parent_chain(pid: u32) -> Result<Vec<PathBuf>> {
     let parents = parent_map()?;
     let mut ancestors = Vec::new();
     let mut current = pid;
@@ -35,7 +41,7 @@ pub fn identify(pipe: HANDLE) -> Result<Peer> {
         }
         current = parent;
     }
-    Ok(Peer { pid, exe, ancestors })
+    Ok(ancestors)
 }
 
 fn exe_path(pid: u32) -> Result<PathBuf> {

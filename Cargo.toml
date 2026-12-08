@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kh-core", "crates/kh-win", "crates/kh-ffi", "crates/kh-ipc", "crates/kh-cli", "apps/desktop/src-tauri"]
+members = ["crates/kh-core", "crates/kh-win", "crates/kh-ffi", "crates/kh-ipc", "crates/kh-cli", "crates/kh-native-host", "apps/desktop/src-tauri"]
 exclude = ["crates/kh-core/fuzz"]
 
 [workspace.lints.rust]

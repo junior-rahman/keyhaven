@@ -1,0 +1,9 @@
+{
+  "name": "com.keyhaven.native_host",
+  "description": "Keyhaven Browser Extension Native Messaging Host",
+  "path": "C:\\Program Files\\Keyhaven\\kh-native-host.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://REPLACE_WITH_32_CHAR_EXTENSION_ID/"
+  ]
+}
