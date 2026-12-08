@@ -32,6 +32,8 @@ importers:
 
   apps/desktop: {}
 
+  apps/extension: {}
+
   apps/mcp-server:
     dependencies:
       '@modelcontextprotocol/server':
