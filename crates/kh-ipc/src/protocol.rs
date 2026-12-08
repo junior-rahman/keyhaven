@@ -158,6 +158,10 @@ pub struct HelloFinishResult {
 pub struct SearchParams {
     #[serde(default)]
     pub query: String,
+    #[serde(default)]
+    pub site: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -166,16 +170,17 @@ pub struct SearchItemMeta {
     pub id: String,
     pub title: String,
     pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    pub tags: Vec<String>,
     pub favorite: bool,
+    pub updated_at: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
+    pub locked: bool,
     pub items: Vec<SearchItemMeta>,
 }
 

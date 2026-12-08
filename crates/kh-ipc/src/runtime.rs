@@ -485,10 +485,20 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         let p: SearchParams = serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
         let (caller, gate) = {
             let mut st = self.state.lock().unwrap();
+            if !st.is_unlocked() {
+                return serde_json::to_value(SearchResult { locked: true, items: Vec::new() })
+                    .map_err(|e| RpcError::server_error(e.to_string()));
+            }
             let (caller, policy_settings) = resolve_caller(&st, profile_id)?;
             st.touch();
-            let gate = decide(caller, None, Action::Search, &policy_settings).map_err(deny_to_rpc)?;
-            (caller, gate)
+            match decide(caller, None, Action::Search, &policy_settings) {
+                Ok(g) => (caller, g),
+                Err(Deny::Locked) => {
+                    return serde_json::to_value(SearchResult { locked: true, items: Vec::new() })
+                        .map_err(|e| RpcError::server_error(e.to_string()));
+                }
+                Err(e) => return Err(deny_to_rpc(e)),
+            }
         };
         if gate == Gate::Presence {
             let outcome = self
@@ -508,28 +518,51 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         }
 
         let needle = p.query.trim().to_ascii_lowercase();
+        let site_filter = p.site.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+        let limit = p.limit.unwrap_or(10).clamp(1, 25);
+
         let mut st = self.state.lock().unwrap();
-        let policy_settings = st.settings.to_policy_settings(!st.is_unlocked(), st.ai_paused);
+        if !st.is_unlocked() {
+            return serde_json::to_value(SearchResult { locked: true, items: Vec::new() })
+                .map_err(|e| RpcError::server_error(e.to_string()));
+        }
+        let policy_settings = st.settings.to_policy_settings(false, st.ai_paused);
         let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
         let metas = vault.list_meta().map_err(|e| RpcError::server_error(e.to_string()))?;
 
         let mut out = Vec::new();
         for meta in metas {
+            if out.len() >= limit {
+                break;
+            }
             let Ok(rec) = vault.get_item(&meta.id) else {
                 continue;
             };
             if decide(caller, Some(&rec.payload), Action::ReadMeta, &policy_settings).is_err() {
                 continue;
             }
-            let (username, first_site) = match &rec.payload.kind {
-                Kind::Login { username, sites, .. } => (username.clone(), sites.first().map(|s| s.url.clone())),
-                Kind::ApiKey { service, .. } => (service.clone(), None),
-                Kind::Note {} => (None, None),
-                Kind::Passkey { rp_id, .. } => (Some(rp_id.clone()), None),
+            let (username, first_site, all_sites) = match &rec.payload.kind {
+                Kind::Login { username, sites, .. } => {
+                    (username.clone(), sites.first().map(|s| s.url.clone()), sites.as_slice())
+                }
+                Kind::ApiKey { service, .. } => (service.clone(), None, &[][..]),
+                Kind::Note {} => (None, None, &[][..]),
+                Kind::Passkey { rp_id, .. } => (Some(rp_id.clone()), None, &[][..]),
             };
+            if let Some(ref sf) = site_filter {
+                let candidate_url = if sf.starts_with("https://") { sf.clone() } else { format!("https://{sf}") };
+                let site_hit = all_sites.iter().any(|rule| {
+                    site_matches(rule, &candidate_url) || rule.url.to_ascii_lowercase().contains(sf.as_str())
+                }) || first_site.as_ref().is_some_and(|u| u.to_ascii_lowercase().contains(sf.as_str()))
+                    || username.as_ref().is_some_and(|u| u.to_ascii_lowercase().contains(sf.as_str()));
+                if !site_hit {
+                    continue;
+                }
+            }
             let matches_query = needle.is_empty()
                 || rec.payload.title.to_ascii_lowercase().contains(&needle)
                 || rec.payload.tags.iter().any(|t| t.to_ascii_lowercase().contains(&needle))
+                || username.as_ref().is_some_and(|u| u.to_ascii_lowercase().contains(&needle))
                 || first_site.as_ref().is_some_and(|u| u.to_ascii_lowercase().contains(&needle));
             if matches_query {
                 out.push(SearchItemMeta {
@@ -538,7 +571,9 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                     kind: meta.kind.into(),
                     username,
                     site: first_site,
+                    tags: rec.payload.tags,
                     favorite: rec.payload.favorite,
+                    updated_at: rec.updated_at,
                 });
             }
         }
@@ -547,7 +582,8 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
             "profile": profile_id,
             "count": out.len(),
         }));
-        serde_json::to_value(SearchResult { items: out }).map_err(|e| RpcError::server_error(e.to_string()))
+        serde_json::to_value(SearchResult { locked: false, items: out })
+            .map_err(|e| RpcError::server_error(e.to_string()))
     }
 
     async fn pipe_fill(

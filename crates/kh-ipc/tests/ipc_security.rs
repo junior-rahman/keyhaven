@@ -354,12 +354,18 @@ async fn authenticated_ai_flow_enforces_policy_and_approvals() {
     let mut client = IpcClient::connect(&endpoint, "claude-code", &token).await.unwrap();
 
     // 1) Search returns only AI-visible items, sanitized <= 80 chars, no secret strings.
-    let search_res: serde_json::Value = client.call("items.search", &SearchParams { query: "".into() }).await.unwrap();
+    let search_res: serde_json::Value = client
+        .call("items.search", &SearchParams { query: "".into(), site: Some("github.com".into()), limit: Some(10) })
+        .await
+        .unwrap();
+    assert_eq!(search_res["locked"], false);
     let items = search_res["items"].as_array().unwrap();
     assert_eq!(items.len(), 1);
     let title = items[0]["title"].as_str().unwrap();
     assert!(title.chars().count() <= 80);
     assert!(!title.chars().any(char::is_control));
+    assert_eq!(items[0]["tags"][0], "dev");
+    assert!(items[0]["updatedAt"].as_str().is_some());
     assert!(!search_res.to_string().contains("CANARY-GH-SECRET"));
     assert!(!search_res.to_string().contains("Chase Bank"));
     let gh_id = items[0]["id"].as_str().unwrap().to_string();
@@ -475,12 +481,20 @@ async fn authenticated_ai_flow_enforces_policy_and_approvals() {
 
     // 7) AI-paused blocks AI calls cleanly.
     rt.owner_set_ai_paused(true);
-    let paused_res: serde_json::Value =
-        client.call("items.search", &SearchParams { query: "".into() }).await.unwrap_err().to_string().into();
+    let paused_res: serde_json::Value = client
+        .call("items.search", &SearchParams { query: "".into(), site: None, limit: None })
+        .await
+        .unwrap_err()
+        .to_string()
+        .into();
     assert!(paused_res.as_str().unwrap().contains("AI") || paused_res.as_str().unwrap().contains("paused"));
 
-    // 8) Locked vault rejects pipe operations.
+    // 8) Locked vault returns locked=true on search and status.
+    rt.owner_set_ai_paused(false);
     rt.owner_lock();
+    let locked_search: serde_json::Value =
+        client.call("items.search", &SearchParams { query: "".into(), site: None, limit: None }).await.unwrap();
+    assert_eq!(locked_search["locked"], true);
     let status: serde_json::Value = client.call("status", &serde_json::json!({})).await.unwrap();
     assert_eq!(status["locked"], true);
 
