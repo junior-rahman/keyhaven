@@ -174,3 +174,19 @@ Resolves kickoff finding #11 and current RustSec advisories:
 ### D-024 `kh-cli` thin-client boundary and `profile` write exclusion
 - `crates/kh-cli` (`kh`) is a stateless thin pipe client supporting `status`, `search`, `get`, and `generate`; secret reads (`kh get`) invoke `reveal.request` (requiring `ApprovalBroker` + Windows Hello presence) and zeroize returned secrets (`Zeroizing<String>`).
 - `kh profile <list|add|remove>` refuses to execute over IPC and directs the user to the desktop UI so profile creation/editing never crosses the named pipe.
+
+## Phase 4
+
+### D-025 Single-use extension pairing challenge and session token (`kh-ipc` / desktop)
+Resolves kickoff finding #1:
+- Because a same-user process could otherwise claim the extension profile if it obtained the executable+parent trust path alone, `apps/desktop` generates a short-lived one-time `XXXX-XXXX` pairing challenge (`{profile}.pair` storing `SHA-256` hash + expiry, mode `0600`) via owner-only `extension_begin_pairing` without adding any new pipe methods (`ALLOWED_METHODS` stays the exact 8 methods).
+- `kh-native-host` verifies and consumes the pairing code once (`verify_and_consume_pairing_code`), mints a 32-byte extension session token stored hashed in `{profile}.ext-paired`, and authenticates extension requests against it.
+
+### D-026 Tab-bound browser fill via origin-gated `reveal.request` and top-frame isolation
+Resolves kickoff finding #22:
+- `RevealRequestParams` adds optional `tabOrigin` and `RevealRequestResult` adds optional `username` for `Caller::Extension`. `CoreRuntime::pipe_reveal` requires a matching `site_matches(rule, tab_origin)` rule before and after policy/Hello gating, returning `no_matching_tab` on mismatch (including look-alike domains, `alice.github.io` vs `mallory.github.io`, IP/port mismatches, or HTTP downgrades).
+- The MV3 extension (`apps/extension`) sets `content_scripts[0].all_frames = false`, dispatches `KEYHAVEN_FILL` exclusively to `{ tabId, frameId: 0 }`, re-verifies the authoritative `chrome.tabs.get(tabId)` origin after Native Messaging returns to defeat navigation races, and keeps `save_login` pending prompts in service-worker memory only.
+
+### D-027 Zero-runtime-dependency MV3 extension build and E2E test harness
+- Matching `apps/desktop` under `pnpm-workspace.yaml` `onlyBuiltDependencies: []` (D-007), `apps/extension` compiles pure strict TypeScript to `dist/` via `tsc` (`scripts/build.mjs`) with zero external runtime dependencies or install scripts (`pnpm audit --prod` clean).
+- `crates/kh-native-host/tests/native_host_e2e.rs` tests Native Messaging framing + full IPC/CoreRuntime PSL/look-alike/IP/Strict-mode flows; `apps/extension/test/extension.e2e.test.ts` tests controller/content-guard boundaries and built MV3 manifest invariants under Vitest, alongside an optional unpacked-Chromium runner in `apps/extension/e2e/playwright-runner.mjs`.
