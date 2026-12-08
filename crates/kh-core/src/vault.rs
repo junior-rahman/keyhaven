@@ -59,7 +59,8 @@ pub struct ItemRecord {
     pub payload: ItemPayload,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemMeta {
     pub id: String,
     pub ver: u64,
@@ -72,7 +73,8 @@ pub struct ItemMeta {
     pub kind: &'static str,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuditRecord {
     pub seq: i64,
     pub at: String,
