@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Keyhaven</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <h1>Keyhaven</h1>
+        <span id="statusBadge" class="badge">Checking...</span>
+      </header>
+
+      <section id="pairView" class="panel hidden">
+        <p class="hint">Generate a one-time pairing code in Keyhaven Desktop and enter it below.</p>
+        <form id="pairForm">
+          <input id="pairCodeInput" type="text" placeholder="XXXX-XXXX" autocomplete="off" required />
+          <button type="submit">Pair Browser</button>
+        </form>
+      </section>
+
+      <section id="mainView" class="panel hidden">
+        <div id="originLabel" class="origin"></div>
+        <div id="saveBanner" class="save-banner hidden">
+          <p id="savePromptText"></p>
+          <div class="actions">
+            <button id="saveAcceptBtn" type="button">Save Login</button>
+            <button id="saveDismissBtn" type="button" class="secondary">Dismiss</button>
+          </div>
+        </div>
+        <input id="searchInput" type="search" placeholder="Filter logins for this site..." />
+        <ul id="itemsList" class="items"></ul>
+      </section>
+
+      <p id="messageBar" class="message"></p>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

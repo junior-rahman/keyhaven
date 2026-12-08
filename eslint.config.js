@@ -24,7 +24,7 @@ export default tseslint.config(
     ...tseslint.configs.disableTypeChecked,
   },
   {
-    files: ['apps/desktop/src/**/*.ts'],
+    files: ['apps/desktop/src/**/*.ts', 'apps/extension/src/**/*.ts'],
     languageOptions: {
       globals: { ...globals.browser },
     },

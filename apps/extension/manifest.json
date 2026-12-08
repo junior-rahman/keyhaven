@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Keyhaven",
+  "version": "0.1.0",
+  "description": "Local-first Keyhaven password autofill bound to the active top-level tab origin.",
+  "permissions": ["nativeMessaging", "activeTab", "storage"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Keyhaven",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://*/*"],
+      "js": ["content.js"],
+      "all_frames": false,
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}
