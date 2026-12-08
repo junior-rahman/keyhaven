@@ -160,3 +160,17 @@ Resolves kickoff finding #11 and current RustSec advisories:
 
 ### D-021 `CoreRuntime` lock discipline across async approvals
 - `CoreRuntime` uses `std::sync::Mutex` around `Vault`, `AppSettings`, and `ProfileStore` and never holds the mutex across `.await` of `ApprovalBroker::request`, preventing deadlocks or stale approvals while the user holds & verifies Windows Hello (and re-checking vault lock state after approval).
+
+## Phase 3
+
+### D-022 `get_totp` deferred from AI MCP surface / no secrets returned to model
+- `apps/mcp-server` exposes the 5 Phase 3 tools from `docs/PLAN.md` §8 (`search_items`, `fill_login`, `generate_password`, `save_login`, `update_item`) with strict Zod schemas (`z.object(...).strict()`).
+- `get_totp` stays off the MCP tool surface until a browser fill target exists for 2FA codes in Phase 4 (`totp.request` in `kh-ipc` returns `{ status }` without secret material). `search_items` returns metadata only (`id`, `title`, `kind`, `username`, `site`, `tags`, `favorite`, `updatedAt`, stripped of control characters and capped at 80 chars for titles) and checks vault lock status before resolving caller policy so locked vaults return `{ locked: true, items: [] }`.
+
+### D-023 `KEYHAVEN_PROFILE`-required lazy MCP client and Windows SID pipe resolution
+- `apps/mcp-server/src/index.ts` requires `KEYHAVEN_PROFILE` at startup and fails cleanly if missing, rather than silently defaulting or mutating pairing state.
+- `LazyCoreClient` resolves `KEYHAVEN_PIPE` (or `\\.\pipe\keyhaven-<SID>` on Windows via `whoami /user /fo csv /nh`, `/tmp/keyhaven.sock` or `$XDG_RUNTIME_DIR/keyhaven.sock` on POSIX), completes mutual HMAC-SHA256 `hello.start`/`hello.finish`, enforces 64 KiB frame limits and 55s timeouts, and cleans up stale ESLint Phase-0 overrides in `eslint.config.js`.
+
+### D-024 `kh-cli` thin-client boundary and `profile` write exclusion
+- `crates/kh-cli` (`kh`) is a stateless thin pipe client supporting `status`, `search`, `get`, and `generate`; secret reads (`kh get`) invoke `reveal.request` (requiring `ApprovalBroker` + Windows Hello presence) and zeroize returned secrets (`Zeroizing<String>`).
+- `kh profile <list|add|remove>` refuses to execute over IPC and directs the user to the desktop UI so profile creation/editing never crosses the named pipe.

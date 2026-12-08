@@ -50,3 +50,15 @@ One section per phase of `docs/PLAN.md` §13. Tick a criterion only with evidenc
 | `apps/desktop` Tauri 2 backend + TypeScript UI (unlock/setup/Hello, vault list, detail + 30s copy clear, generator, 1s-hold approval modal, AI activity, pairing profiles, settings) | ✅ | `apps/desktop/src-tauri` compiles & passes `clippy -D warnings`; `pnpm --filter @keyhaven/desktop build`, `pnpm -r lint`, `pnpm -r typecheck`, `pnpm -r test` (`src/state.test.ts`: 4/4 passed), `pnpm audit --prod` (`No known vulnerabilities found`) |
 | Full workspace Rust checks + `cargo deny` | ✅ | `cargo fmt --all --check` ok; `cargo clippy --workspace --all-targets -- -D warnings` ok; `cargo test --workspace` (41 passed, 0 failed); `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`) |
 | Manual Windows Hello quick-unlock & Windows named-pipe integration test | ⏳ | Requires Windows MSVC Build Tools / Windows CI runner + interactive TPM/Hello session |
+
+## Phase 3: MCP server (`apps/mcp-server`), thin CLI (`crates/kh-cli`), and same-user attack tests
+
+**Exit criterion:** Prompt-injection canary test fails to exfiltrate; same-user attack script fails every exploit; CLI works (`docs/PLAN.md` §13).
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| `kh-ipc` search filters/metadata & locked vault empty response | ✅ | `crates/kh-ipc/src/{protocol,runtime}.rs`, `tests/ipc_security.rs` (6/6 passed): `site` filter, `limit` (1..=25), `tags`, `updatedAt`, `{ locked: true, items: [] }` when locked |
+| `apps/mcp-server` 5 tools + hardened `CoreClient` + `eslint` cleanup | ✅ | `apps/mcp-server/src/{core-client,server,index,tools/*}.ts`; `pnpm -r lint`, `pnpm -r typecheck` clean; `apps/mcp-server` Vitest (`test/mcp.test.ts`: 3/3 passed including `InMemoryTransport` MCP handshake, squatter rejection, 64 KiB frame cap, and canary prompt-injection zero-exfiltration) |
+| `crates/kh-cli` (`kh`) thin client (`status`, `search`, `get`, `generate`, desktop-only `profile`) | ✅ | `crates/kh-cli/{src/lib.rs,src/main.rs,tests/cli_integration.rs}`: `cargo test -p kh_cli` (`cli_integration`: 1/1 passed) |
+| Same-user hostile attack tests (Rust + PowerShell) | ✅ Rust / ✅ PS1 syntax | `crates/kh-ipc/tests/same_user_attack.rs` (`hostile_same_user_ai_cannot_bypass_allowlist_approve_unlock_or_leak_canary`: 1/1 passed); `tests/attack/same-user-attack.ps1` validated via Windows PowerShell `[System.Management.Automation.Language.Parser]::ParseFile` (0 parse errors, 1491 tokens; live Windows named-pipe run requires running desktop app on Windows) |
+| Full workspace Rust checks, `cargo deny`, `pnpm` workspace & `CLAUDE.md` audit | ✅ | `cargo fmt --all --check` ok; `cargo clippy --workspace --all-targets -- -D warnings` ok; `cargo clippy -p kh_win --target x86_64-pc-windows-msvc --all-targets -- -D warnings` ok; `cargo test --workspace` (43 passed, 0 failed); `cargo deny check` ok; `pnpm -r lint/typecheck/test` (7 Vitest passed) & `pnpm audit --prod` (`No known vulnerabilities found`); `test-vectors/v1.json` untouched; zero `unsafe` outside `crates/kh-win` |
