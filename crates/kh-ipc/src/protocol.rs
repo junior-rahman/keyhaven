@@ -234,6 +234,8 @@ pub struct RevealRequestParams {
     pub item_id: String,
     pub field: String,
     pub reason: String,
+    #[serde(default)]
+    pub tab_origin: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -242,6 +244,8 @@ pub struct RevealRequestResult {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<Secret>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

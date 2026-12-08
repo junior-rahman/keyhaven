@@ -231,7 +231,7 @@ pub async fn run_with_args<W: Write>(args: &[String], clients_dir: Option<&Path>
         }
         Command::Get { item_id, field, reason } => {
             let val = client
-                .call("reveal.request", &RevealRequestParams { item_id, field, reason })
+                .call("reveal.request", &RevealRequestParams { item_id, field, reason, tab_origin: None })
                 .await
                 .map_err(|e| e.to_string())?;
             let status = val.get("status").and_then(|v| v.as_str()).unwrap_or("denied");

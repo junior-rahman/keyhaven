@@ -13,6 +13,7 @@ getrandom = "0.4.3"
 kh_core = { path = "../kh-core" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 subtle = "2.6.1"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

@@ -261,7 +261,12 @@ async fn hostile_same_user_ai_cannot_bypass_allowlist_approve_unlock_or_leak_can
     let reveal_denied = client
         .call(
             "reveal.request",
-            &RevealRequestParams { item_id: bank_id.clone(), field: "password".into(), reason: "dump".into() },
+            &RevealRequestParams {
+                item_id: bank_id.clone(),
+                field: "password".into(),
+                reason: "dump".into(),
+                tab_origin: None,
+            },
         )
         .await
         .unwrap();
@@ -311,7 +316,12 @@ async fn hostile_same_user_ai_cannot_bypass_allowlist_approve_unlock_or_leak_can
     let reveal_disabled = client
         .call(
             "reveal.request",
-            &RevealRequestParams { item_id: bank_id.clone(), field: "password".into(), reason: "dump".into() },
+            &RevealRequestParams {
+                item_id: bank_id.clone(),
+                field: "password".into(),
+                reason: "dump".into(),
+                tab_origin: None,
+            },
         )
         .await
         .unwrap();

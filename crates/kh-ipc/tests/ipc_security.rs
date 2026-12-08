@@ -404,7 +404,12 @@ async fn authenticated_ai_flow_enforces_policy_and_approvals() {
     let reveal_off: serde_json::Value = client
         .call(
             "reveal.request",
-            &RevealRequestParams { item_id: gh_id.clone(), field: "password".into(), reason: "check".into() },
+            &RevealRequestParams {
+                item_id: gh_id.clone(),
+                field: "password".into(),
+                reason: "check".into(),
+                tab_origin: None,
+            },
         )
         .await
         .unwrap();
@@ -417,7 +422,12 @@ async fn authenticated_ai_flow_enforces_policy_and_approvals() {
     let reveal_on: serde_json::Value = client
         .call(
             "reveal.request",
-            &RevealRequestParams { item_id: gh_id.clone(), field: "password".into(), reason: "check".into() },
+            &RevealRequestParams {
+                item_id: gh_id.clone(),
+                field: "password".into(),
+                reason: "check".into(),
+                tab_origin: None,
+            },
         )
         .await
         .unwrap();
@@ -429,7 +439,12 @@ async fn authenticated_ai_flow_enforces_policy_and_approvals() {
     let reveal_strict: serde_json::Value = client
         .call(
             "reveal.request",
-            &RevealRequestParams { item_id: gh_id.clone(), field: "password".into(), reason: "check".into() },
+            &RevealRequestParams {
+                item_id: gh_id.clone(),
+                field: "password".into(),
+                reason: "check".into(),
+                tab_origin: None,
+            },
         )
         .await
         .unwrap();
@@ -497,6 +512,98 @@ async fn authenticated_ai_flow_enforces_policy_and_approvals() {
     assert_eq!(locked_search["locked"], true);
     let status: serde_json::Value = client.call("status", &serde_json::json!({})).await.unwrap();
     assert_eq!(status["locked"], true);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn extension_reveal_requires_matching_tab_origin_and_respects_strict_mode() {
+    let (rt, _, _) = setup_runtime(false, false);
+    let ext_token = rt
+        .owner_create_profile(
+            "browser-extension",
+            ProfileKind::Extension,
+            Scopes { read: true, write: true, fill: true, reveal: true },
+        )
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = test_endpoint(dir.path(), "ext-reveal");
+    let server = IpcServer::bind(endpoint.clone(), current_exe_allowlist(), rt.clone()).unwrap();
+    let handle = tokio::spawn(server.serve());
+
+    let mut ext = IpcClient::connect(&endpoint, "browser-extension", &ext_token.token_b64).await.unwrap();
+    let found = ext
+        .call("items.search", &SearchParams { query: "".into(), site: Some("github.com".into()), limit: None })
+        .await
+        .unwrap();
+    let gh_id = found["items"][0]["id"].as_str().unwrap().to_string();
+
+    // Missing or mismatched origin must return no_matching_tab without secrets.
+    let no_origin = ext
+        .call(
+            "reveal.request",
+            &RevealRequestParams {
+                item_id: gh_id.clone(),
+                field: "password".into(),
+                reason: "fill".into(),
+                tab_origin: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_origin["status"], "no_matching_tab");
+    assert!(!no_origin.to_string().contains("CANARY-GH-SECRET"));
+
+    let bad_origin = ext
+        .call(
+            "reveal.request",
+            &RevealRequestParams {
+                item_id: gh_id.clone(),
+                field: "password".into(),
+                reason: "fill".into(),
+                tab_origin: Some("https://g1thub.com".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_origin["status"], "no_matching_tab");
+    assert!(!bad_origin.to_string().contains("CANARY-GH-SECRET"));
+
+    // Matching origin succeeds in Standard mode and returns username + password.
+    let ok_fill = ext
+        .call(
+            "reveal.request",
+            &RevealRequestParams {
+                item_id: gh_id.clone(),
+                field: "password".into(),
+                reason: "fill".into(),
+                tab_origin: Some("https://github.com".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_fill["status"], "approved");
+    assert_eq!(ok_fill["username"], "juel");
+    assert_eq!(ok_fill["value"], "CANARY-GH-SECRET");
+
+    // Strict mode forces presence gate even for Extension.
+    rt.owner_update_settings(Settings { locked: false, strict: true, ai_enabled: true, ai_reveal_enabled: false }, 900)
+        .unwrap();
+    let strict_denied = ext
+        .call(
+            "reveal.request",
+            &RevealRequestParams {
+                item_id: gh_id,
+                field: "password".into(),
+                reason: "fill".into(),
+                tab_origin: Some("https://github.com".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(strict_denied["status"], "denied");
+    assert!(!strict_denied.to_string().contains("CANARY-GH-SECRET"));
 
     handle.abort();
 }

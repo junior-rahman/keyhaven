@@ -5,7 +5,10 @@ use kh_core::policy::Settings;
 use kh_core::store::Store;
 use kh_core::vault::{AuditRecord, ItemMeta};
 use kh_ipc::peer::PeerAllowlist;
-use kh_ipc::profiles::{ProfileKind, ProfilePublicInfo, Scopes, default_clients_dir, write_profile_token_file};
+use kh_ipc::profiles::{
+    ProfileKind, ProfilePublicInfo, Scopes, create_extension_pairing_challenge, default_clients_dir,
+    write_profile_token_file,
+};
 use kh_ipc::runtime::{CoreRuntime, NoopFillDispatcher, RuntimeStatus};
 use kh_ipc::server::{IpcEndpoint, IpcServer};
 use serde::{Deserialize, Serialize};
@@ -338,6 +341,39 @@ fn profile_revoke(id: String, state: tauri::State<'_, AppState>) -> Result<bool,
     state.runtime.owner_revoke_profile(&id).map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionPairingResponse {
+    profile_id: String,
+    pairing_code: String,
+    expires_at_ms: u64,
+}
+
+#[tauri::command]
+fn extension_begin_pairing(
+    profile_id: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<ExtensionPairingResponse, String> {
+    let id = profile_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "browser-extension".to_string());
+    let _ = state.runtime.owner_revoke_profile(&id);
+    let created = state
+        .runtime
+        .owner_create_profile(&id, ProfileKind::Extension, Scopes { read: true, write: true, fill: true, reveal: true })
+        .map_err(|e| e.to_string())?;
+    let dir = default_clients_dir();
+    write_profile_token_file(&dir, &created.info.id, &created.token_b64).map_err(|e| e.to_string())?;
+    let challenge = create_extension_pairing_challenge(&dir, &created.info.id, Duration::from_secs(120))
+        .map_err(|e| e.to_string())?;
+    Ok(ExtensionPairingResponse {
+        profile_id: created.info.id,
+        pairing_code: challenge.code.to_string(),
+        expires_at_ms: challenge.expires_at_ms,
+    })
+}
+
 #[tauri::command]
 fn audit_list(limit: usize, state: tauri::State<'_, AppState>) -> Result<Vec<AuditRecord>, String> {
     state.runtime.owner_read_audit(limit).map_err(|e| e.to_string())
@@ -454,6 +490,7 @@ pub fn run() {
             profiles_list,
             profile_create,
             profile_revoke,
+            extension_begin_pairing,
             audit_list,
             approval_resolve,
             approval_block_ai,
