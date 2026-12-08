@@ -1,0 +1,130 @@
+package com.keyhaven.android.autofill
+
+import android.app.assist.AssistStructure
+import android.os.CancellationSignal
+import android.service.autofill.AutofillService
+import android.service.autofill.Dataset
+import android.service.autofill.FillCallback
+import android.service.autofill.FillRequest
+import android.service.autofill.FillResponse
+import android.service.autofill.SaveCallback
+import android.service.autofill.SaveRequest
+import android.view.autofill.AutofillId
+import android.view.autofill.AutofillValue
+import android.widget.RemoteViews
+import com.keyhaven.android.core.VaultBridge
+import com.keyhaven.android.security.AllowedAppPin
+import com.keyhaven.android.security.AppIdentityVerifier
+
+data class ParsedLoginStructure(
+    val usernameId: AutofillId?,
+    val passwordId: AutofillId?,
+    val webDomain: String?,
+)
+
+class KeyhavenAutofillService : AutofillService() {
+
+    override fun onFillRequest(
+        request: FillRequest,
+        cancellationSignal: CancellationSignal,
+        callback: FillCallback,
+    ) {
+        val context = request.fillContexts.lastOrNull() ?: run {
+            callback.onSuccess(null)
+            return
+        }
+        val structure = context.structure
+        val callerPackage = structure.activityComponent.packageName
+        val parsed = parseStructure(structure)
+        if (parsed.passwordId == null) {
+            callback.onSuccess(null)
+            return
+        }
+
+        val digests = AppIdentityVerifier.extractSigningCertDigests(packageManager, callerPackage)
+        val primaryCert = digests.firstOrNull() ?: run {
+            callback.onSuccess(null)
+            return
+        }
+
+        // Only allowlisted browsers may assert a webDomain; untrusted callers cannot spoof web origins.
+        val webOrigin = parsed.webDomain?.let { domain ->
+            if (!AppIdentityVerifier.isAllowlistedBrowser(callerPackage, primaryCert)) {
+                callback.onSuccess(null)
+                return
+            }
+            "https://$domain"
+        }
+
+        val matches = runCatching {
+            VaultBridge.matchForAutofill(
+                callerPackage = callerPackage,
+                callerCertSha256 = primaryCert,
+                webOrigin = webOrigin,
+                allowedApps = defaultPinnedApps(),
+                assetLinksJson = null,
+            )
+        }.getOrElse {
+            callback.onSuccess(null)
+            return
+        }
+
+        if (matches.isEmpty()) {
+            callback.onSuccess(null)
+            return
+        }
+
+        val responseBuilder = FillResponse.Builder()
+        for (cred in matches) {
+            val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
+                setTextViewText(android.R.id.text1, "${cred.title} (${cred.username ?: "login"})")
+            }
+            val dsBuilder = Dataset.Builder(presentation)
+            if (parsed.usernameId != null && cred.username != null) {
+                dsBuilder.setValue(parsed.usernameId, AutofillValue.forText(cred.username))
+            }
+            dsBuilder.setValue(parsed.passwordId, AutofillValue.forText(cred.password))
+            responseBuilder.addDataset(dsBuilder.build())
+        }
+        callback.onSuccess(responseBuilder.build())
+    }
+
+    override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
+        callback.onSuccess()
+    }
+
+    companion object {
+        fun defaultPinnedApps(): List<AllowedAppPin> = emptyList()
+
+        fun parseStructure(structure: AssistStructure): ParsedLoginStructure {
+            var usernameId: AutofillId? = null
+            var passwordId: AutofillId? = null
+            var webDomain: String? = null
+
+            fun visit(node: AssistStructure.ViewNode) {
+                if (webDomain == null && !node.webDomain.isNullOrBlank()) {
+                    webDomain = node.webDomain
+                }
+                val hints = node.autofillHints ?: emptyArray()
+                val hintLower = (node.hint ?: "").lowercase()
+                if (hints.any { it.contains("password", ignoreCase = true) } || hintLower.contains("password")) {
+                    if (passwordId == null) passwordId = node.autofillId
+                } else if (
+                    hints.any { it.contains("username", ignoreCase = true) || it.contains("email", ignoreCase = true) } ||
+                    hintLower.contains("email") ||
+                    hintLower.contains("user")
+                ) {
+                    if (usernameId == null) usernameId = node.autofillId
+                }
+                for (i in 0 until node.childCount) {
+                    visit(node.getChildAt(i))
+                }
+            }
+
+            for (w in 0 until structure.windowNodeCount) {
+                visit(structure.getWindowNodeAt(w).rootViewNode)
+            }
+            return ParsedLoginStructure(usernameId = usernameId, passwordId = passwordId, webDomain = webDomain)
+        }
+    }
+}

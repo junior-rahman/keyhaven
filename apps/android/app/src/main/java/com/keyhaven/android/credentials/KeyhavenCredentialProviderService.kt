@@ -1,0 +1,85 @@
+package com.keyhaven.android.credentials
+
+import android.os.CancellationSignal
+import android.os.OutcomeReceiver
+import android.service.credentials.BeginCreateCredentialRequest
+import android.service.credentials.BeginCreateCredentialResponse
+import android.service.credentials.BeginGetCredentialRequest
+import android.service.credentials.BeginGetCredentialResponse
+import android.service.credentials.ClearCredentialStateRequest
+import android.service.credentials.CredentialProviderService
+import androidx.credentials.PasswordCredential
+import androidx.credentials.exceptions.CreateCredentialException
+import androidx.credentials.exceptions.CreateCredentialUnsupportedException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialUnknownException
+import com.keyhaven.android.core.VaultBridge
+import com.keyhaven.android.security.AllowedAppPin
+import com.keyhaven.android.security.AppIdentityVerifier
+
+class KeyhavenCredentialProviderService : CredentialProviderService() {
+
+    override fun onBeginGetCredentialRequest(
+        request: BeginGetCredentialRequest,
+        cancellationSignal: CancellationSignal,
+        callback: OutcomeReceiver<BeginGetCredentialResponse, GetCredentialException>,
+    ) {
+        val callingApp = request.callingAppInfo
+        if (callingApp == null) {
+            callback.onError(GetCredentialUnknownException("Missing calling app identity"))
+            return
+        }
+        val pkg = callingApp.packageName
+        val digests = AppIdentityVerifier.extractSigningCertDigests(packageManager, pkg)
+        val certHex = digests.firstOrNull()
+        if (certHex == null) {
+            callback.onError(GetCredentialUnknownException("Missing signing certificate"))
+            return
+        }
+
+        val origin = callingApp.origin
+        val hasPasswordOption = request.beginGetCredentialOptions.any { opt ->
+            opt.type == PasswordCredential.TYPE_PASSWORD_CREDENTIAL
+        }
+        if (!hasPasswordOption) {
+            callback.onResult(BeginGetCredentialResponse())
+            return
+        }
+
+        val allowed = runCatching {
+            VaultBridge.matchForAutofill(
+                callerPackage = pkg,
+                callerCertSha256 = certHex,
+                webOrigin = origin,
+                allowedApps = emptyList<AllowedAppPin>(),
+                assetLinksJson = null,
+            )
+        }
+        if (allowed.isFailure) {
+            callback.onError(GetCredentialUnknownException("Caller identity rejected by Keyhaven policy"))
+            return
+        }
+
+        callback.onResult(BeginGetCredentialResponse())
+    }
+
+    override fun onBeginCreateCredentialRequest(
+        request: BeginCreateCredentialRequest,
+        cancellationSignal: CancellationSignal,
+        callback: OutcomeReceiver<BeginCreateCredentialResponse, CreateCredentialException>,
+    ) {
+        if (request.type != PasswordCredential.TYPE_PASSWORD_CREDENTIAL) {
+            callback.onError(CreateCredentialUnsupportedException("Passkeys ship after 1.0"))
+            return
+        }
+        callback.onResult(BeginCreateCredentialResponse())
+    }
+
+    override fun onClearCredentialStateRequest(
+        request: ClearCredentialStateRequest,
+        cancellationSignal: CancellationSignal,
+        callback: OutcomeReceiver<Void?, android.credentials.ClearCredentialStateException>,
+    ) {
+        callback.onResult(null)
+    }
+}
