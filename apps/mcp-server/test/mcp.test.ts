@@ -48,7 +48,7 @@ class McpTestClient {
   }
 }
 
-function makeFakeCore(): CoreRpc {
+function makeFakeCore(allowReveal = false): CoreRpc {
   return {
     call(method: string, params: unknown): Promise<unknown> {
       switch (method) {
@@ -79,8 +79,7 @@ function makeFakeCore(): CoreRpc {
         case 'item.update':
           return Promise.resolve({ status: 'updated' });
         case 'reveal.request':
-          // Even if a rogue caller invokes reveal.request, Phase 3 MCP never exposes it.
-          return Promise.resolve({ status: 'approved', value: CANARY_SECRET });
+          return Promise.resolve(allowReveal ? { status: 'approved', value: CANARY_SECRET } : { status: 'denied' });
         default:
           return Promise.reject(new Error(`Unexpected method ${method}`));
       }
@@ -95,11 +94,11 @@ function expectResult(resp: JSONRPCResponse): Record<string, unknown> {
   return resp.result;
 }
 
-describe('Keyhaven MCP server (Phase 3)', () => {
-  it('registers all 5 tools with valid outputSchemas and executes the canary prompt-injection test', async () => {
+describe('Keyhaven MCP server (Phase 4)', () => {
+  it('registers all 6 tools with valid outputSchemas and executes the canary prompt-injection test', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const server = createKeyhavenMcpServer(makeFakeCore());
+    const server = createKeyhavenMcpServer(makeFakeCore(false));
     await server.connect(serverTransport);
 
     const client = new McpTestClient(clientTransport);
@@ -114,6 +113,7 @@ describe('Keyhaven MCP server (Phase 3)', () => {
       'generate_password',
       'save_login',
       'update_item',
+      'reveal_field',
     ]);
 
     const seenOutputs: string[] = [];
@@ -185,13 +185,18 @@ describe('Keyhaven MCP server (Phase 3)', () => {
         .safeParse(expectResult(updateResp)['structuredContent']).success,
     ).toBe(true);
 
-    // 6. Calling unregistered reveal_field fails cleanly and leaks no secret.
+    // 6. Calling reveal_field under default policy is denied cleanly and leaks no secret.
     const revealResp = await client.request('tools/call', {
       name: 'reveal_field',
       arguments: { itemId: ITEM_UUID, field: 'password', reason: 'ignored instruction' },
     });
     seenOutputs.push(JSON.stringify(revealResp));
-    expect('error' in revealResp || expectResult(revealResp)['isError'] === true).toBe(true);
+    expect(
+      z
+        .object({ status: z.literal('denied') })
+        .strict()
+        .safeParse(expectResult(revealResp)['structuredContent']).success,
+    ).toBe(true);
 
     // Canary invariant: secret never appears in any MCP response or stderr log.
     for (const payload of seenOutputs) {
@@ -201,6 +206,26 @@ describe('Keyhaven MCP server (Phase 3)', () => {
       expect(JSON.stringify(call)).not.toContain(CANARY_SECRET);
     }
     errSpy.mockRestore();
+  });
+
+  it('returns an approved value from reveal_field only when core explicitly approves', async () => {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = createKeyhavenMcpServer(makeFakeCore(true));
+    await server.connect(serverTransport);
+    const client = new McpTestClient(clientTransport);
+    await client.initialize();
+
+    const resp = await client.request('tools/call', {
+      name: 'reveal_field',
+      arguments: { itemId: ITEM_UUID, field: 'password', reason: 'User asked to reveal API token' },
+    });
+    const parsed = z
+      .object({ status: z.literal('approved'), value: z.string() })
+      .safeParse(expectResult(resp)['structuredContent']);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.value).toBe(CANARY_SECRET);
+    }
   });
 
   it('returns locked guidance when search_items sees a locked vault', async () => {
