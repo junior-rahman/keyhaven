@@ -217,3 +217,14 @@ Resolves kickoff finding #21:
 ### D-032 Android Gradle/instrumented verification boundary on this host
 - `apps/android` implements Keystore `AES-256-GCM` biometric key binding (`KeystoreDeviceKey.kt`), `AppIdentityVerifier.kt` (`SigningInfo` SHA-256 extraction + `MessageDigest.isEqual`), `KeyhavenAutofillService.kt`, `KeyhavenCredentialProviderService.kt`, `PushApprovalHandler.kt`, adaptive Galaxy Z Fold 7 Compose layouts (`FoldableLayout.kt` via Jetpack `WindowInfoTracker`), JVM unit tests (`AppIdentityVerifierTest.kt`), and AndroidX instrumented tests (`AutofillSecurityInstrumentedTest.kt`).
 - Because JDK, Gradle, and the Android SDK/emulator are not installed on this Windows ARM64 / WSL2 build host, full Rust `kh_ffi` integration tests (`android_autofill_ffi.rs`) verify all Chrome, PSL, look-alike, two-allowlisted-apps, DAL, and wrong-signature-refusal rules on-host, while APK assembly and Android instrumented execution run once JDK + Android SDK / CI Android runner are present.
+
+## Phase 7
+
+### D-033 Remote relay (`services/relay`) OAuth introspection, MRTR elicitation, and key isolation
+Resolves kickoff finding #7:
+- `services/relay` exposes a remote MCP Streamable HTTP endpoint (`@modelcontextprotocol/server` 2.4.0 / `@modelcontextprotocol/node` 2.1.2) protected by external RFC 7662 OAuth token introspection (`oauth.ts`), RFC 9728 protected-resource metadata (`/.well-known/oauth-protected-resource/mcp`), and RFC 8414 authorization-server metadata (`/.well-known/oauth-authorization-server`) without ever issuing tokens or storing vault keys/plaintext items.
+- Multi-round-trip `get_totp` requires client `elicitation` capability before forwarding to the user's desktop, dispatches non-secret push approval alerts (`push.ts` via FCM HTTP v1 / APNs / noop), seals `requestState` with `RELAY_STATE_KEY` (`>= 32` bytes validated at startup), and routes approval cancellation (`approval.cancel`) and collection (`totp.collect`) cleanly over the device link.
+
+### D-034 Outbound WebSocket device link and full removal of D-008 ESLint overrides
+- `WebSocketDeviceLinkHub` (`services/relay/src/device-link.ts`) replaces `device-link.stub.ts` with an RFC 6455 WebSocket hub initiated outbound by the user's desktop core (`Authorization: Bearer <secret>` + `X-Keyhaven-Account` headers on upgrade, or first-frame `{ type: 'auth', accountId, secret }` validated in constant time with `timingSafeEqual`), capping frames at 64 KiB and returning `{ status: 'device_offline' }` whenever the desktop is disconnected.
+- Removed the last remaining `device-link.stub.ts` rule relaxation from `eslint.config.js` so zero D-008 ESLint overrides remain anywhere in the workspace.
