@@ -111,7 +111,7 @@ impl Presence for PlatformPresence {
         #[cfg(not(windows))]
         {
             let _ = message;
-            true
+            false
         }
     }
 }

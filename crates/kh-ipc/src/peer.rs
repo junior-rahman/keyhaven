@@ -7,6 +7,8 @@ pub struct PeerInfo {
     pub pid: u32,
     pub exe: PathBuf,
     pub ancestors: Vec<PathBuf>,
+    pub authenticode_valid: bool,
+    pub ancestors_authenticode_valid: Vec<bool>,
 }
 
 /// Allowlist enforcing which binaries (and ancestor browsers) can connect and claim each profile kind.
@@ -16,6 +18,7 @@ pub struct PeerAllowlist {
     pub cli_exes: Vec<PathBuf>,
     pub native_host_exes: Vec<PathBuf>,
     pub browser_ancestors: Vec<PathBuf>,
+    pub require_authenticode: bool,
 }
 
 impl PeerAllowlist {
@@ -26,17 +29,27 @@ impl PeerAllowlist {
             cli_exes: vec![exe.clone()],
             native_host_exes: vec![exe],
             browser_ancestors: Vec::new(),
+            require_authenticode: false,
         }
     }
 
     /// Standard Windows per-machine install allowlist per PLAN.md §7.
+    /// Every path points under protected `Program Files` directories and requires a valid Authenticode signature.
     pub fn default_windows_install() -> Self {
-        let install_dir = PathBuf::from(r"C:\Program Files\Keyhaven");
         Self {
-            ai_exes: vec![install_dir.join("keyhaven-mcp.exe"), PathBuf::from("node.exe")],
-            cli_exes: vec![install_dir.join("kh.exe")],
-            native_host_exes: vec![install_dir.join("kh-native-host.exe")],
-            browser_ancestors: vec![PathBuf::from("chrome.exe"), PathBuf::from("msedge.exe")],
+            ai_exes: vec![
+                PathBuf::from(r"C:\Program Files\Keyhaven\keyhaven-mcp.exe"),
+                PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+            ],
+            cli_exes: vec![PathBuf::from(r"C:\Program Files\Keyhaven\kh.exe")],
+            native_host_exes: vec![PathBuf::from(r"C:\Program Files\Keyhaven\kh-native-host.exe")],
+            browser_ancestors: vec![
+                PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+                PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+                PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+                PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+            ],
+            require_authenticode: true,
         }
     }
 
@@ -49,6 +62,9 @@ impl PeerAllowlist {
 
     /// Returns true if `peer` is authorized to authenticate as `kind`.
     pub fn is_allowed(&self, kind: ProfileKind, peer: &PeerInfo) -> bool {
+        if self.require_authenticode && !peer.authenticode_valid {
+            return false;
+        }
         match kind {
             ProfileKind::Ai => matches_any_exe(&peer.exe, &self.ai_exes),
             ProfileKind::Cli => matches_any_exe(&peer.exe, &self.cli_exes),
@@ -59,7 +75,11 @@ impl PeerAllowlist {
                 if self.browser_ancestors.is_empty() {
                     return true;
                 }
-                peer.ancestors.iter().any(|anc| matches_any_exe(anc, &self.browser_ancestors))
+                peer.ancestors.iter().enumerate().any(|(i, anc)| {
+                    matches_any_exe(anc, &self.browser_ancestors)
+                        && (!self.require_authenticode
+                            || peer.ancestors_authenticode_valid.get(i).copied().unwrap_or(false))
+                })
             }
         }
     }
@@ -111,7 +131,8 @@ pub fn identify_unix_peer(stream: &tokio::net::UnixStream) -> std::io::Result<Pe
         }
         cur = ppid;
     }
-    Ok(PeerInfo { pid, exe, ancestors })
+    let ancestors_authenticode_valid = vec![true; ancestors.len()];
+    Ok(PeerInfo { pid, exe, ancestors, authenticode_valid: true, ancestors_authenticode_valid })
 }
 
 #[cfg(unix)]
@@ -130,5 +151,71 @@ pub fn identify_windows_peer(server: &tokio::net::windows::named_pipe::NamedPipe
     use windows::Win32::Foundation::HANDLE;
     let raw = server.as_raw_handle();
     let peer = kh_win::peer::identify(HANDLE(raw)).map_err(|e| std::io::Error::other(e.to_string()))?;
-    Ok(PeerInfo { pid: peer.pid, exe: peer.exe, ancestors: peer.ancestors })
+    Ok(PeerInfo {
+        pid: peer.pid,
+        exe: peer.exe,
+        ancestors: peer.ancestors,
+        authenticode_valid: peer.authenticode_valid,
+        ancestors_authenticode_valid: peer.ancestors_authenticode_valid,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_windows_allowlist_requires_authenticode_and_protected_program_files_paths() {
+        let allowlist = PeerAllowlist::default_windows_install();
+        assert!(allowlist.require_authenticode);
+
+        let signed_cli = PeerInfo {
+            pid: 100,
+            exe: PathBuf::from(r"C:\Program Files\Keyhaven\kh.exe"),
+            ancestors: Vec::new(),
+            authenticode_valid: true,
+            ancestors_authenticode_valid: Vec::new(),
+        };
+        assert!(allowlist.is_allowed(ProfileKind::Cli, &signed_cli));
+
+        let unsigned_cli = PeerInfo { authenticode_valid: false, ..signed_cli.clone() };
+        assert!(!allowlist.is_allowed(ProfileKind::Cli, &unsigned_cli));
+
+        let user_writable_node = PeerInfo {
+            pid: 101,
+            exe: PathBuf::from(r"C:\Users\juel\Temp\node.exe"),
+            ancestors: Vec::new(),
+            authenticode_valid: true,
+            ancestors_authenticode_valid: Vec::new(),
+        };
+        assert!(!allowlist.is_allowed(ProfileKind::Ai, &user_writable_node));
+
+        let signed_node = PeerInfo {
+            pid: 102,
+            exe: PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+            ancestors: Vec::new(),
+            authenticode_valid: true,
+            ancestors_authenticode_valid: Vec::new(),
+        };
+        assert!(allowlist.is_allowed(ProfileKind::Ai, &signed_node));
+
+        let signed_native_host_valid_browser = PeerInfo {
+            pid: 200,
+            exe: PathBuf::from(r"C:\Program Files\Keyhaven\kh-native-host.exe"),
+            ancestors: vec![PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe")],
+            authenticode_valid: true,
+            ancestors_authenticode_valid: vec![true],
+        };
+        assert!(allowlist.is_allowed(ProfileKind::Extension, &signed_native_host_valid_browser));
+
+        let native_host_user_browser = PeerInfo {
+            ancestors: vec![PathBuf::from(r"C:\Users\juel\Temp\chrome.exe")],
+            ..signed_native_host_valid_browser.clone()
+        };
+        assert!(!allowlist.is_allowed(ProfileKind::Extension, &native_host_user_browser));
+
+        let native_host_unsigned_browser =
+            PeerInfo { ancestors_authenticode_valid: vec![false], ..signed_native_host_valid_browser };
+        assert!(!allowlist.is_allowed(ProfileKind::Extension, &native_host_unsigned_browser));
+    }
 }
