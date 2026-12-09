@@ -24,11 +24,13 @@ import {
 import type { PushNotifier } from './push.js';
 
 export interface WaitState {
+  accountId: string;
   approvalId: string;
 }
 
 export interface RelayBuildOptions {
   accountId: string;
+  scopes: readonly string[];
   deviceLink: DeviceLink;
   pushNotifier: PushNotifier;
   stateCodec: ReturnType<typeof createRequestStateCodec<WaitState>>;
@@ -69,6 +71,14 @@ export function buildRelayMcpServer(opts: RelayBuildOptions): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ query, site }): Promise<CallToolResult> => {
+      if (!opts.scopes.includes('keyhaven:search')) {
+        const out = { status: 'locked' as const, items: [] };
+        return {
+          content: [{ type: 'text', text: 'search_items: insufficient scope (requires keyhaven:search)' }],
+          structuredContent: out,
+          isError: true,
+        };
+      }
       const raw = await opts.deviceLink.call(opts.accountId, 'items.search', { query, site });
       const parsed = RelaySearchResultSchema.parse(raw);
       if (parsed.status !== 'ok') {
@@ -99,7 +109,13 @@ export function buildRelayMcpServer(opts: RelayBuildOptions): McpServer {
     },
     async ({ itemId, reason }, ctx): Promise<CallToolResult | InputRequiredResult> => {
       const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
+      if (!opts.scopes.includes('keyhaven:totp')) {
+        return text('get_totp: insufficient scope');
+      }
       const state = ctx.mcpReq.requestState<WaitState>();
+      if (state && state.accountId !== opts.accountId) {
+        return text('get_totp: denied');
+      }
 
       if (!state) {
         // Check before anything is sent to the phone: a client that cannot confirm approvals cannot finish.
@@ -135,12 +151,12 @@ export function buildRelayMcpServer(opts: RelayBuildOptions): McpServer {
               },
             }),
           },
-          requestState: await opts.stateCodec.mint({ approvalId: begin.approvalId }),
+          requestState: await opts.stateCodec.mint({ accountId: opts.accountId, approvalId: begin.approvalId }),
         });
       }
 
       const answer = inputResponse(ctx.mcpReq.inputResponses, 'approved');
-      if (answer.kind === 'elicit' && answer.action !== 'accept') {
+      if (answer.kind !== 'elicit' || answer.action !== 'accept') {
         const cancelRaw = await opts.deviceLink.call(opts.accountId, 'approval.cancel', {
           approvalId: state.approvalId,
         });
@@ -211,6 +227,7 @@ export function createRelayHttpHandler(opts: RelayHttpOptions): (request: Reques
       }
       return buildRelayMcpServer({
         accountId,
+        scopes: authInfo?.scopes ?? [],
         deviceLink: opts.deviceLink,
         pushNotifier: opts.pushNotifier,
         stateCodec,

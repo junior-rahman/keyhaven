@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import * as z from 'zod/v4';
@@ -150,6 +150,14 @@ function decodeWsFrames(
   return { messages, close, remaining: buf.subarray(offset) };
 }
 
+/**
+ * Derives an account-scoped WebSocket authentication token from the relay's master secret.
+ * Binding the secret to `accountId` prevents any connected device from impersonating another account.
+ */
+export function deriveDeviceLinkToken(masterSecret: string, accountId: string): string {
+  return createHmac('sha256', masterSecret).update(`kh/v1/device-link/${accountId}`).digest('base64url');
+}
+
 function constantTimeEqual(presentedStr: string, expectedSecret: string): boolean {
   const presented = Buffer.from(presentedStr, 'utf8');
   const expected = Buffer.from(expectedSecret, 'utf8');
@@ -233,15 +241,16 @@ export class WebSocketDeviceLinkHub implements DeviceLink {
 
       let preAuthAccountId: string | null = null;
       if (req.headers['authorization'] !== undefined) {
-        if (!constantTimeTokenMatch(req.headers['authorization'], opts.deviceLinkSecret)) {
-          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-          socket.destroy();
-          return;
-        }
         const accountHeader = req.headers['x-keyhaven-account'];
         const trimmed = typeof accountHeader === 'string' ? accountHeader.trim() : '';
         if (!trimmed) {
           socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const expectedAccountToken = deriveDeviceLinkToken(opts.deviceLinkSecret, trimmed);
+        if (!constantTimeTokenMatch(req.headers['authorization'], expectedAccountToken)) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;
         }
@@ -318,7 +327,10 @@ export class WebSocketDeviceLinkHub implements DeviceLink {
       }
 
       const parsedAuth = AuthFrameSchema.safeParse(parsedJson);
-      if (!parsedAuth.success || !constantTimeEqual(parsedAuth.data.secret, deviceLinkSecret)) {
+      const expectedAccountToken = parsedAuth.success
+        ? deriveDeviceLinkToken(deviceLinkSecret, parsedAuth.data.accountId)
+        : '';
+      if (!parsedAuth.success || !constantTimeEqual(parsedAuth.data.secret, expectedAccountToken)) {
         try {
           socket.write(encodeWsTextFrame(JSON.stringify({ type: 'auth_error', error: 'unauthorized' })));
         } catch {

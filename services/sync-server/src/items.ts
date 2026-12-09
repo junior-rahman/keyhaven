@@ -78,9 +78,12 @@ export function itemRoutes(db: DatabaseSync): Hono<SyncEnv> {
 
   app.put('/v1/vaults/:vaultId/items/:itemId', async (c) => {
     const { vaultId, itemId } = c.req.param();
-    const expectedRaw = c.req.header('If-Match') ?? '0';
+    const expectedRaw = (c.req.header('If-Match') ?? '0').trim();
+    if (!/^\d+$/.test(expectedRaw)) {
+      return c.json({ error: 'bad_request' }, 400);
+    }
     const expected = Number(expectedRaw);
-    if (!Number.isInteger(expected) || expected < 0) {
+    if (!Number.isSafeInteger(expected) || expected < 0) {
       return c.json({ error: 'bad_request' }, 400);
     }
 

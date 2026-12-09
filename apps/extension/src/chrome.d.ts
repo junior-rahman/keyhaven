@@ -1,10 +1,12 @@
 interface ChromeMessageSender {
+  id?: string;
   tab?: { id?: number; url?: string; title?: string };
   frameId?: number;
 }
 
 declare const chrome: {
   runtime: {
+    readonly id: string;
     sendNativeMessage(application: string, message: unknown): Promise<unknown>;
     sendMessage(message: unknown): Promise<unknown>;
     onMessage: {
@@ -30,6 +32,11 @@ declare const chrome: {
   };
   storage: {
     local: {
+      get(keys: string[]): Promise<Record<string, unknown>>;
+      set(items: Record<string, unknown>): Promise<void>;
+      remove(keys: string[]): Promise<void>;
+    };
+    session: {
       get(keys: string[]): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
       remove(keys: string[]): Promise<void>;

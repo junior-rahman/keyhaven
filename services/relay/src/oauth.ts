@@ -14,6 +14,7 @@ export interface IntrospectionVerifierOptions {
   introspectionUrl: string;
   clientId: string;
   clientSecret: string;
+  expectedAudience?: string;
   fetchFn?: typeof fetch;
   nowEpochSeconds?: () => number;
 }
@@ -63,6 +64,13 @@ export function createIntrospectionVerifier(opts: IntrospectionVerifierOptions):
       const subject = data.sub?.trim();
       if (!subject) {
         throw new OAuthError(OAuthErrorCode.InvalidToken, 'Token is missing subject claim');
+      }
+
+      if (opts.expectedAudience) {
+        const audList = typeof data.aud === 'string' ? [data.aud] : (data.aud ?? []);
+        if (!audList.includes(opts.expectedAudience)) {
+          throw new OAuthError(OAuthErrorCode.InvalidToken, 'Token audience mismatch');
+        }
       }
 
       const scopes = (data.scope ?? '')

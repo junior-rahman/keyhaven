@@ -268,7 +268,36 @@ describe('Keyhaven zero-knowledge sync server', () => {
     });
     expect(fullA.json).toEqual(fullB.json);
 
-    // 6. DB dump on disk contains zero raw secrets/verifiers/tokens/plaintext.
+    // 6. Empty If-Match returns 400 and oversized body returns 413; RateLimiter evicts expired buckets.
+    const emptyIfMatch = await srv.req('PUT', `/v1/vaults/${vaultId}/items/item-3`, blobItem2, {
+      authorization: `Bearer ${tokenA}`,
+      'if-match': '   ',
+    });
+    expect(emptyIfMatch.status).toBe(400);
+
+    const oversized = await srv.app.fetch(
+      new Request(`http://sync.local/v1/vaults/${vaultId}/items/item-3`, {
+        method: 'PUT',
+        headers: {
+          authorization: `Bearer ${tokenA}`,
+          'if-match': '0',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ huge: 'x'.repeat(270_000) }),
+      }),
+    );
+    expect(oversized.status).toBe(413);
+
+    let nowMs = 1_000;
+    const limiter = new RateLimiter({ maxAttempts: 2, windowMs: 1_000, now: () => nowMs });
+    expect(limiter.checkAndRecord('ip-1')).toBe(true);
+    expect(limiter.checkAndRecord('ip-2')).toBe(true);
+    expect(limiter.bucketCount).toBe(2);
+    nowMs += 2_000;
+    expect(limiter.checkAndRecord('ip-3')).toBe(true);
+    expect(limiter.bucketCount).toBe(1);
+
+    // 7. DB dump on disk contains zero raw secrets/verifiers/tokens/plaintext.
     srv.db.close();
     const rawDump = readFileSync(srv.dbPath);
     for (const secret of [authVerifier, recoveryVerifier, tokenA, tokenB, CANARY_PLAINTEXT]) {

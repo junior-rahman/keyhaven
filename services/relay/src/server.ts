@@ -37,10 +37,15 @@ const pushNotifier = pushUrl
   : new NoopPushNotifier();
 
 const deviceLink = new WebSocketDeviceLinkHub();
+const requiredScopes = (process.env['OAUTH_REQUIRED_SCOPES'] ?? 'keyhaven:totp keyhaven:search')
+  .split(/\s+/)
+  .map((s) => s.trim())
+  .filter((s) => s.length > 0);
 const oauthVerifier = createIntrospectionVerifier({
   introspectionUrl,
   clientId: oauthClientId,
   clientSecret: oauthClientSecret,
+  expectedAudience: resourceUrl.href,
 });
 
 const httpHandler = createRelayHttpHandler({
@@ -50,6 +55,7 @@ const httpHandler = createRelayHttpHandler({
   oauthVerifier,
   issuerUrl,
   resourceUrl,
+  requiredScopes,
 });
 
 const nodeMcpHandler = toNodeHandler({ fetch: httpHandler });

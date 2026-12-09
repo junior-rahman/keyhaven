@@ -237,6 +237,33 @@ describe('MV3 browser extension end-to-end security boundaries', () => {
 
     // After saving, offer is cleared so a second confirm fails cleanly.
     expect((await h.controller.confirmSaveLogin(7)).ok).toBe(false);
+
+    // Non-HTTP navigation (about:blank / data:) also wipes pendingSaves cleanly.
+    expect(
+      h.controller.recordSubmittedLogin(7, 0, 'https://example.com/signup', {
+        origin: 'https://example.com',
+        title: 'Example Wipe',
+        username: 'u2',
+        password: 'p2',
+      }),
+    ).toEqual({ accepted: true });
+    h.controller.onTabNavigated(7, 'about:blank');
+    expect((await h.controller.confirmSaveLogin(7)).ok).toBe(false);
+
+    // Tab content-script senders cannot invoke privileged popup commands.
+    for (const cmd of [
+      { type: 'KEYHAVEN_TRIGGER_FILL', tabId: 7, itemId: 'id-gh' },
+      { type: 'KEYHAVEN_SEARCH', tabId: 7, query: '' },
+      { type: 'KEYHAVEN_PAIR', code: 'ABCD-2345' },
+      { type: 'KEYHAVEN_SAVE_CONFIRM', tabId: 7 },
+    ] as const) {
+      const rejected = (await h.controller.handleRuntimeMessage(cmd, { tabId: 7, frameId: 0, tabUrl: 'https://evil.example' })) as {
+        ok: boolean;
+        error?: string;
+      };
+      expect(rejected.ok).toBe(false);
+      expect(rejected.error).toBe('privileged_command_from_tab_rejected');
+    }
   });
 
   it('produces an MV3 manifest enforcing top-frame content script and strict CSP', () => {

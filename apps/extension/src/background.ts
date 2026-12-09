@@ -25,16 +25,16 @@ const chromeBridge: HostBridge = {
     return res as FrameFillResult;
   },
   async getSessionToken(): Promise<string | null> {
-    const data = await chrome.storage.local.get([SESSION_STORAGE_KEY]);
+    const data = await chrome.storage.session.get([SESSION_STORAGE_KEY]);
     const val = data[SESSION_STORAGE_KEY];
     return typeof val === 'string' && val.length > 0 ? val : null;
   },
   async setSessionToken(token: string | null): Promise<void> {
     if (token === null) {
-      await chrome.storage.local.remove([SESSION_STORAGE_KEY]);
+      await chrome.storage.session.remove([SESSION_STORAGE_KEY]);
       return;
     }
-    await chrome.storage.local.set({ [SESSION_STORAGE_KEY]: token });
+    await chrome.storage.session.set({ [SESSION_STORAGE_KEY]: token });
   },
 };
 
@@ -51,6 +51,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) {
+    sendResponse({ ok: false, error: 'forbidden_sender' });
+    return false;
+  }
   const req = message as PopupRequest;
   void controller
     .handleRuntimeMessage(req, {

@@ -7,7 +7,7 @@ import {
   PROTOCOL_VERSION_META_KEY,
 } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
-import { WebSocketDeviceLinkHub } from '../src/device-link.js';
+import { deriveDeviceLinkToken, WebSocketDeviceLinkHub } from '../src/device-link.js';
 import { createIntrospectionVerifier } from '../src/oauth.js';
 import { NoopPushNotifier, type PushApprovalNotification, type PushNotifier } from '../src/push.js';
 import { createRelayHttpHandler } from '../src/relay-server.js';
@@ -36,6 +36,7 @@ function makeIntrospectionMock(validAccount = 'acct-juel') {
     introspectionUrl: 'https://auth.example.com/oauth/introspect',
     clientId: 'keyhaven-relay',
     clientSecret: 'introspect-secret',
+    expectedAudience: 'http://127.0.0.1/mcp',
     fetchFn: (_input, init) => {
       const bodyStr = typeof init?.body === 'string' ? init.body : '';
       const token = new URLSearchParams(bodyStr).get('token');
@@ -46,6 +47,22 @@ function makeIntrospectionMock(validAccount = 'acct-juel') {
               active: true,
               exp: Math.floor(Date.now() / 1000) + 300,
               sub: validAccount,
+              aud: 'http://127.0.0.1/mcp',
+              client_id: 'claude-mobile',
+              scope: 'keyhaven:totp keyhaven:search',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        );
+      }
+      if (token === 'wrong-aud-token') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              active: true,
+              exp: Math.floor(Date.now() / 1000) + 300,
+              sub: validAccount,
+              aud: 'https://other-service.example.com/mcp',
               client_id: 'claude-mobile',
               scope: 'keyhaven:totp keyhaven:search',
             }),
@@ -142,6 +159,7 @@ async function connectDesktopSimulator(
   accountId: string,
   onCall: (method: string, params: Record<string, unknown>) => unknown,
 ): Promise<WebSocket> {
+  const derivedToken = deriveDeviceLinkToken(deviceSecret, accountId);
   const ws = new WebSocket(wsUrl);
 
   await new Promise<void>((resolve, reject) => {
@@ -150,7 +168,7 @@ async function connectDesktopSimulator(
     ws.addEventListener(
       'open',
       () => {
-        ws.send(JSON.stringify({ type: 'auth', accountId, secret: deviceSecret }));
+        ws.send(JSON.stringify({ type: 'auth', accountId, secret: derivedToken }));
       },
       { once: true },
     );
@@ -202,10 +220,13 @@ describe('Keyhaven remote MCP relay', () => {
     const metaJson = (await metaRes.json()) as { authorization_servers?: string[] };
     expect(metaJson.authorization_servers).toContain('https://auth.example.com');
 
-    // 2. Unauthenticated or invalid bearer tokens receive 401 + WWW-Authenticate.
+    // 2. Unauthenticated, invalid, or wrong-audience bearer tokens receive 401 + WWW-Authenticate.
     const noAuth = await modernMcpRequest(relay.baseUrl, 'bad-token', 'tools/list', {}, { elicitation: {} });
     expect(noAuth.status).toBe(401);
     expect(noAuth.headers.get('www-authenticate')).toContain('Bearer');
+
+    const wrongAud = await modernMcpRequest(relay.baseUrl, 'wrong-aud-token', 'tools/list', {}, { elicitation: {} });
+    expect(wrongAud.status).toBe(401);
 
     // 3. Client WITHOUT elicitation capability gets clean refusal without touching device or push.
     const noElicit = await modernMcpRequest(
@@ -337,6 +358,43 @@ describe('Keyhaven remote MCP relay', () => {
     expect(r2CancelJson.result.content[0]?.text).toBe('get_totp: cancelled');
     expect(seenMethods).toContain('approval.cancel');
 
+    // 3b. Cross-account WebSocket hijack attempt (raw master secret or other account's derived token) is rejected.
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const attackerWs = new WebSocket(relay.wsUrl);
+        openSockets.push(attackerWs);
+        attackerWs.addEventListener('open', () => {
+          const attackerToken = deriveDeviceLinkToken(relay.deviceSecret, 'acct-attacker');
+          attackerWs.send(JSON.stringify({ type: 'auth', accountId: 'acct-juel', secret: attackerToken }));
+        });
+        attackerWs.addEventListener('message', (ev) => {
+          const parsed = JSON.parse(String(ev.data)) as { type?: string };
+          if (parsed.type === 'auth_ok') {
+            reject(new Error('attacker should not be authorized as acct-juel'));
+          } else {
+            resolve();
+          }
+        });
+        attackerWs.addEventListener('close', () => resolve(), { once: true });
+      }),
+    ).resolves.toBeUndefined();
+    expect(relay.hub.isConnected('acct-juel')).toBe(true);
+
+    // 3c. Round 2 omitting inputResponses cancels cleanly instead of calling totp.collect.
+    const r2Missing = await modernMcpRequest(
+      relay.baseUrl,
+      'valid-oauth-token',
+      'tools/call',
+      {
+        name: 'get_totp',
+        arguments: { itemId: ITEM_UUID, reason: 'Sign in to GitHub' },
+        requestState: stateToken,
+      },
+      { elicitation: {} },
+    );
+    const r2MissingJson = (await r2Missing.json()) as { result: { content: Array<{ text: string }> } };
+    expect(r2MissingJson.result.content[0]?.text).toBe('get_totp: cancelled');
+
     // 4. Desktop disconnect -> device_offline on next call.
     ws.close();
     await new Promise((r) => setTimeout(r, 50));
@@ -354,5 +412,56 @@ describe('Keyhaven remote MCP relay', () => {
     );
     const afterCloseJson = (await afterClose.json()) as { result: { content: Array<{ text: string }> } };
     expect(afterCloseJson.result.content[0]?.text).toBe('get_totp: device_offline');
+  });
+
+  it('rejects get_totp when authenticated token has only search scope', async () => {
+    const stateKey = randomBytes(32);
+    const verifier = createIntrospectionVerifier({
+      introspectionUrl: 'https://auth.example.com/oauth/introspect',
+      clientId: 'keyhaven-relay',
+      clientSecret: 'introspect-secret',
+      expectedAudience: 'http://127.0.0.1/mcp',
+      fetchFn: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              active: true,
+              exp: Math.floor(Date.now() / 1000) + 300,
+              sub: 'acct-readonly',
+              aud: 'http://127.0.0.1/mcp',
+              scope: 'keyhaven:search',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        ),
+    });
+    const handler = createRelayHttpHandler({
+      stateKey,
+      deviceLink: new WebSocketDeviceLinkHub(5_000),
+      pushNotifier: new NoopPushNotifier(),
+      oauthVerifier: verifier,
+      issuerUrl: new URL('https://auth.example.com'),
+      resourceUrl: new URL('http://127.0.0.1/mcp'),
+      requiredScopes: ['keyhaven:search'],
+    });
+    const nodeHandler = toNodeHandler({ fetch: handler });
+    const srv = createServer((req, res) => {
+      void nodeHandler(req, res);
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    openServers.push(srv);
+    const addr = srv.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const res = await modernMcpRequest(
+      baseUrl,
+      'search-only-token',
+      'tools/call',
+      { name: 'get_totp', arguments: { itemId: ITEM_UUID, reason: 'check' } },
+      { elicitation: {} },
+    );
+    const json = (await res.json()) as { result: { content: Array<{ text: string }> } };
+    expect(json.result.content[0]?.text).toBe('get_totp: insufficient scope');
   });
 });

@@ -19,13 +19,24 @@ const app = createSyncApp(db, {
 });
 
 const port = Number(process.env['PORT'] ?? '8787');
+const MAX_BODY_BYTES = 256 * 1024;
 
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     const url = `http://localhost:${port}${req.url ?? '/'}`;
     const chunks: Buffer[] = [];
+    let totalBytes = 0;
     for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      totalBytes += bufChunk.byteLength;
+      if (totalBytes > MAX_BODY_BYTES) {
+        req.destroy();
+        res.statusCode = 413;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ error: 'payload_too_large' }));
+        return;
+      }
+      chunks.push(bufChunk);
     }
     const method = req.method ?? 'GET';
     const hasBody = method !== 'GET' && method !== 'HEAD';

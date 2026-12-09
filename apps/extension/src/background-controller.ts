@@ -36,7 +36,7 @@ export class BackgroundController {
     const pending = this.pendingSaves.get(tabId);
     if (!pending) return;
     const newOrigin = newUrl ? normalizeOrigin(newUrl) : null;
-    if (newOrigin && newOrigin !== pending.origin) {
+    if (newOrigin !== pending.origin) {
       this.pendingSaves.delete(tabId);
     }
   }
@@ -205,6 +205,16 @@ export class BackgroundController {
     msg: PopupRequest,
     sender: { tabId?: number; frameId?: number; tabUrl?: string },
   ): Promise<unknown> {
+    const fromTab = typeof sender.tabId === 'number';
+    if (msg.type === 'KEYHAVEN_LOGIN_SUBMITTED') {
+      if (!fromTab || typeof sender.frameId !== 'number') {
+        return { accepted: false };
+      }
+      return this.recordSubmittedLogin(sender.tabId as number, sender.frameId, sender.tabUrl, msg);
+    }
+    if (fromTab) {
+      return { ok: false, error: 'privileged_command_from_tab_rejected' };
+    }
     switch (msg.type) {
       case 'KEYHAVEN_STATUS':
         return this.getStatus(msg.tabId);
@@ -219,11 +229,6 @@ export class BackgroundController {
       case 'KEYHAVEN_SAVE_DISMISS':
         this.clearTabState(msg.tabId);
         return { ok: true };
-      case 'KEYHAVEN_LOGIN_SUBMITTED':
-        if (typeof sender.tabId !== 'number' || typeof sender.frameId !== 'number') {
-          return { accepted: false };
-        }
-        return this.recordSubmittedLogin(sender.tabId, sender.frameId, sender.tabUrl, msg);
     }
   }
 }
