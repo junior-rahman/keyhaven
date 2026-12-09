@@ -29,24 +29,4 @@ export default tseslint.config(
       globals: { ...globals.browser },
     },
   },
-  // TEMPORARY (DECISIONS.md D-008). Relay responses still untyped `any` until Phase 7.
-  // Phase 3 removed all apps/mcp-server overrides after Zod validation.
-  // Do not add files to this list; new code gets the full rule set.
-  {
-    files: [
-      'services/relay/src/server.ts',
-      'services/relay/src/device-link.stub.ts',
-    ],
-    rules: {
-      '@typescript-eslint/no-explicit-any': 'off',
-      '@typescript-eslint/no-unsafe-argument': 'off',
-      '@typescript-eslint/no-unsafe-assignment': 'off',
-      '@typescript-eslint/no-unsafe-member-access': 'off',
-      '@typescript-eslint/require-await': 'off',
-      '@typescript-eslint/unbound-method': 'off',
-      '@typescript-eslint/no-misused-promises': 'off',
-      // Flags `RELAY_STATE_KEY!`, which is a real bug (an unset key means an empty HMAC key). Fixed in Phase 7.
-      '@typescript-eslint/no-unnecessary-type-assertion': 'off',
-    },
-  },
 );
