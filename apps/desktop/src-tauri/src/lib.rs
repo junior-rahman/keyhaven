@@ -499,12 +499,25 @@ pub fn run() {
             let runtime =
                 Arc::new(CoreRuntime::new_unloaded(prompt, presence, Limits::default(), Arc::new(NoopFillDispatcher)));
 
-            if let Ok(endpoint) = default_ipc_endpoint()
-                && let Ok(server) = IpcServer::bind(endpoint, PeerAllowlist::default_windows_install(), runtime.clone())
-            {
-                tauri::async_runtime::spawn(async move {
-                    let _ = server.serve().await;
-                });
+            match default_ipc_endpoint() {
+                Ok(endpoint) => {
+                    match IpcServer::bind(endpoint, PeerAllowlist::default_windows_install(), runtime.clone()) {
+                        Ok(server) => {
+                            tauri::async_runtime::spawn(async move {
+                                let _ = server.serve().await;
+                            });
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "SECURITY ALERT: failed to bind Keyhaven IPC pipe (possible pre-launch squatter): {err}"
+                            );
+                            let _ = app.emit("ipc:bind_error", err.to_string());
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Failed to resolve Keyhaven IPC endpoint: {err}");
+                }
             }
 
             let idle_rt = runtime.clone();

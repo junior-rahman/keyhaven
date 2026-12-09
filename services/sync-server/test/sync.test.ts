@@ -144,16 +144,42 @@ describe('Keyhaven zero-knowledge sync server', () => {
     expect(recLogin.status).toBe(200);
     expect(typeof recLogin.json['accessToken']).toBe('string');
 
-    // Auth rate limiter kicks in with 429 on bursts.
+    // Auth rate limiter kicks in with 429 on bursts from one IP, without locking out another IP for the same email.
     let saw429 = false;
     for (let i = 0; i < 15; i++) {
-      const burst = await srv.req('POST', '/v1/prelogin', { email: 'burst@example.com' });
+      const burst = await srv.req(
+        'POST',
+        '/v1/prelogin',
+        { email: 'burst@example.com' },
+        { 'x-forwarded-for': '198.51.100.10' },
+      );
       if (burst.status === 429) {
         saw429 = true;
         break;
       }
     }
     expect(saw429).toBe(true);
+    const otherIp = await srv.req(
+      'POST',
+      '/v1/prelogin',
+      { email: 'burst@example.com' },
+      { 'x-forwarded-for': '203.0.113.5' },
+    );
+    expect(otherIp.status).toBe(200);
+
+    // Duplicate vaultId on account registration returns 409 (never uncaught 500).
+    const dupVault = await srv.req('POST', '/v1/accounts', {
+      email: 'other-user@example.com',
+      kdf,
+      authVerifier,
+      recoveryVerifier,
+      vaultId: String(reg.json['vaultId']),
+      wrappedVk,
+      recoveryVk,
+      deviceName: 'Other Device',
+    });
+    expect(dupVault.status).toBe(409);
+
     srv.db.close();
   });
 

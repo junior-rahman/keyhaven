@@ -37,10 +37,7 @@ impl PeerAllowlist {
     /// Every path points under protected `Program Files` directories and requires a valid Authenticode signature.
     pub fn default_windows_install() -> Self {
         Self {
-            ai_exes: vec![
-                PathBuf::from(r"C:\Program Files\Keyhaven\keyhaven-mcp.exe"),
-                PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
-            ],
+            ai_exes: vec![PathBuf::from(r"C:\Program Files\Keyhaven\keyhaven-mcp.exe")],
             cli_exes: vec![PathBuf::from(r"C:\Program Files\Keyhaven\kh.exe")],
             native_host_exes: vec![PathBuf::from(r"C:\Program Files\Keyhaven\kh-native-host.exe")],
             browser_ancestors: vec![
@@ -191,14 +188,23 @@ mod tests {
         };
         assert!(!allowlist.is_allowed(ProfileKind::Ai, &user_writable_node));
 
-        let signed_node = PeerInfo {
+        let generic_node = PeerInfo {
             pid: 102,
             exe: PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
             ancestors: Vec::new(),
             authenticode_valid: true,
             ancestors_authenticode_valid: Vec::new(),
         };
-        assert!(allowlist.is_allowed(ProfileKind::Ai, &signed_node));
+        assert!(!allowlist.is_allowed(ProfileKind::Ai, &generic_node));
+
+        let signed_mcp = PeerInfo {
+            pid: 103,
+            exe: PathBuf::from(r"C:\Program Files\Keyhaven\keyhaven-mcp.exe"),
+            ancestors: Vec::new(),
+            authenticode_valid: true,
+            ancestors_authenticode_valid: Vec::new(),
+        };
+        assert!(allowlist.is_allowed(ProfileKind::Ai, &signed_mcp));
 
         let signed_native_host_valid_browser = PeerInfo {
             pid: 200,

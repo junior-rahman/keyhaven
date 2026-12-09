@@ -23,7 +23,7 @@ Complete every item below before tagging a public release. All security invarian
 
 - [ ] Provision Azure Trusted Signing (or an OV code-signing certificate) and sign all shipped Windows PE binaries:
   - `C:\Program Files\Keyhaven\Keyhaven.exe` (desktop core + Tauri UI)
-  - `C:\Program Files\Keyhaven\keyhaven-mcp.exe` (or signed Node runtime wrapper under `C:\Program Files\nodejs\node.exe`)
+  - `C:\Program Files\Keyhaven\keyhaven-mcp.exe` (signed packaged wrapper for `@keyhaven/mcp-server`; generic `node.exe` is intentionally excluded from `PeerAllowlist::default_windows_install()`)
   - `C:\Program Files\Keyhaven\kh.exe` (`crates/kh-cli`)
   - `C:\Program Files\Keyhaven\kh-native-host.exe` (`crates/kh-native-host`)
 - [ ] Build the per-machine Windows installer (`apps/desktop/src-tauri/tauri.conf.json`: NSIS `installMode: "perMachine"` and WiX `.msi`) so binaries install under protected `C:\Program Files\Keyhaven` rather than user-writable `%LOCALAPPDATA%`.

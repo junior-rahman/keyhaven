@@ -179,6 +179,19 @@ struct PairingChallengeDoc {
 #[serde(rename_all = "camelCase")]
 struct ExtensionSessionDoc {
     session_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mac_b64: Option<String>,
+}
+
+fn extension_session_mac(clients_dir: &Path, profile: &str, session_hash: &str) -> Option<String> {
+    let token = read_profile_token_file(clients_dir, profile).ok()?;
+    let key = B64.decode(token.as_bytes()).ok()?;
+    let mut hex = String::with_capacity(64);
+    for b in kh_core::handshake::core_proof(&key, profile.as_bytes(), session_hash.as_bytes()) {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Some(hex)
 }
 
 fn now_unix_ms() -> u64 {
@@ -258,7 +271,9 @@ pub fn verify_and_consume_pairing_code(
     let mut session_bytes = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *session_bytes).expect("operating system randomness");
     let session_token = Zeroizing::new(B64.encode(*session_bytes));
-    let session_doc = ExtensionSessionDoc { session_hash: sha256_b64(session_token.as_bytes()) };
+    let session_hash = sha256_b64(session_token.as_bytes());
+    let mac_b64 = extension_session_mac(clients_dir, profile, &session_hash);
+    let session_doc = ExtensionSessionDoc { session_hash, mac_b64 };
     let sess_path = clients_dir.join(format!("{profile}.ext-paired"));
     std::fs::write(&sess_path, serde_json::to_vec(&session_doc).map_err(|e| e.to_string())?)
         .map_err(|e| format!("failed to persist extension session: {e}"))?;
@@ -275,6 +290,16 @@ pub fn verify_extension_session_token(clients_dir: &Path, profile: &str, session
     let Ok(doc) = serde_json::from_slice::<ExtensionSessionDoc>(&raw_doc) else {
         return false;
     };
+    if let Some(expected_mac) = extension_session_mac(clients_dir, profile, &doc.session_hash) {
+        let Some(actual_mac) = doc.mac_b64.as_deref() else {
+            return false;
+        };
+        if actual_mac.len() != expected_mac.len()
+            || actual_mac.as_bytes().ct_eq(expected_mac.as_bytes()).unwrap_u8() != 1
+        {
+            return false;
+        }
+    }
     let Ok(expected) = B64.decode(doc.session_hash.as_bytes()) else {
         return false;
     };
@@ -303,5 +328,21 @@ mod tests {
 
         // Replay of the already-consumed pairing code must fail.
         assert!(verify_and_consume_pairing_code(dir.path(), "browser-extension", &challenge.code).is_err());
+
+        // When profile token exists, tampering `.ext-paired` without knowing `{profile}.token` must fail HMAC check.
+        let profile_tok = B64.encode([42u8; 32]);
+        write_profile_token_file(dir.path(), "browser-extension", &profile_tok).unwrap();
+        let ch2 =
+            create_extension_pairing_challenge(dir.path(), "browser-extension", Duration::from_secs(120)).unwrap();
+        let tok2 = verify_and_consume_pairing_code(dir.path(), "browser-extension", &ch2.code).unwrap();
+        assert!(verify_extension_session_token(dir.path(), "browser-extension", &tok2));
+
+        let forged_hash = sha256_b64(b"attacker-session-token");
+        std::fs::write(
+            dir.path().join("browser-extension.ext-paired"),
+            format!(r#"{{"sessionHash":"{forged_hash}"}}"#),
+        )
+        .unwrap();
+        assert!(!verify_extension_session_token(dir.path(), "browser-extension", "attacker-session-token"));
     }
 }

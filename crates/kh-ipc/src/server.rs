@@ -56,6 +56,8 @@ pub struct IpcServer<U: Prompt, P: Presence> {
     listener: tokio::net::UnixListener,
     #[cfg(windows)]
     first_server: Option<tokio::net::windows::named_pipe::NamedPipeServer>,
+    #[cfg(windows)]
+    extra_servers: Vec<tokio::net::windows::named_pipe::NamedPipeServer>,
     allowlist: PeerAllowlist,
     runtime: Arc<CoreRuntime<U, P>>,
 }
@@ -87,8 +89,14 @@ impl<U: Prompt + 'static, P: Presence + 'static> IpcServer<U, P> {
 
         #[cfg(windows)]
         {
-            let pipe = kh_win::pipe::create_user_only_pipe(endpoint.pipe_name(), true)?;
-            Ok(Self { endpoint, first_server: Some(pipe), allowlist, runtime })
+            let mut pool = Vec::with_capacity(kh_win::pipe::DEFAULT_PIPE_MAX_INSTANCES);
+            let first = kh_win::pipe::create_user_only_pipe(endpoint.pipe_name(), true)?;
+            pool.push(first);
+            for _ in 1..kh_win::pipe::DEFAULT_PIPE_MAX_INSTANCES {
+                pool.push(kh_win::pipe::create_user_only_pipe(endpoint.pipe_name(), false)?);
+            }
+            let first_server = pool.drain(..1).next();
+            Ok(Self { endpoint, first_server, extra_servers: pool, allowlist, runtime })
         }
     }
 
@@ -120,26 +128,44 @@ impl<U: Prompt + 'static, P: Presence + 'static> IpcServer<U, P> {
 
         #[cfg(windows)]
         {
-            loop {
-                let server = match self.first_server.take() {
-                    Some(s) => s,
-                    None => kh_win::pipe::create_user_only_pipe(self.endpoint.pipe_name(), false)?,
-                };
-                server.connect().await?;
+            let (tx, mut rx) = tokio::sync::mpsc::channel(kh_win::pipe::DEFAULT_PIPE_MAX_INSTANCES);
+            if let Some(s) = self.first_server.take() {
+                let _ = tx.try_send(s);
+            }
+            for s in self.extra_servers.drain(..) {
+                let _ = tx.try_send(s);
+            }
+            while let Some(server) = rx.recv().await {
+                if server.connect().await.is_err() {
+                    let _ = server.disconnect();
+                    let _ = tx.try_send(server);
+                    continue;
+                }
                 let peer = match crate::peer::identify_windows_peer(&server) {
                     Ok(p) => p,
-                    Err(_) => continue,
+                    Err(_) => {
+                        let _ = server.disconnect();
+                        let _ = tx.try_send(server);
+                        continue;
+                    }
                 };
                 if !self.allowlist.is_connected_peer_allowed(&peer) {
+                    let _ = server.disconnect();
+                    let _ = tx.try_send(server);
                     continue;
                 }
                 let allowlist = self.allowlist.clone();
                 let runtime = self.runtime.clone();
+                let tx_back = tx.clone();
                 tokio::spawn(async move {
                     let (r, w) = tokio::io::split(server);
                     let _ = handle_connection(r, w, peer, allowlist, runtime).await;
+                    let server = r.unsplit(w);
+                    let _ = server.disconnect();
+                    let _ = tx_back.try_send(server);
                 });
             }
+            Ok(())
         }
     }
 }

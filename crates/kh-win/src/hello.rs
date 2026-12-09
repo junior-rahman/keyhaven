@@ -6,6 +6,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 use windows::core::{HSTRING, Result, factory};
 use windows_future::IAsyncOperation;
+use zeroize::Zeroizing;
 
 /// Shows the Windows Hello dialog over the Keyhaven window and returns true only for a real
 /// fingerprint, face or PIN. `message` appears inside the dialog, so you see what you approve.
@@ -24,7 +25,7 @@ pub fn verify_presence(window: HWND, message: &str) -> Result<bool> {
 /// Quick unlock: Windows Hello signs a fixed random challenge with a key that never leaves the
 /// TPM, and the signature is the seed for the key that wraps the vault key on this device.
 /// No gesture, no signature, no vault key.
-pub fn hello_signature(challenge: &[u8]) -> Result<Option<Vec<u8>>> {
+pub fn hello_signature(challenge: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let name = HSTRING::from("Keyhaven quick unlock");
     let mut found = KeyCredentialManager::OpenAsync(&name)?.join()?;
     if found.Status()? == KeyCredentialStatus::NotFound {
@@ -40,5 +41,5 @@ pub fn hello_signature(challenge: &[u8]) -> Result<Option<Vec<u8>>> {
     }
     let mut signature = windows::core::Array::<u8>::new();
     CryptographicBuffer::CopyToByteArray(&signed.Result()?, &mut signature)?;
-    Ok(Some(signature.to_vec()))
+    Ok(Some(Zeroizing::new(signature.to_vec())))
 }

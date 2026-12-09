@@ -46,8 +46,25 @@ impl IpcClient {
             }
             #[cfg(windows)]
             {
+                use std::os::windows::io::AsRawHandle;
                 use tokio::net::windows::named_pipe::ClientOptions;
+                use windows::Win32::Foundation::HANDLE;
                 let pipe = ClientOptions::new().open(endpoint.pipe_name())?;
+                let server_peer = kh_win::peer::identify_pipe_server(HANDLE(pipe.as_raw_handle()))
+                    .map_err(|_| ClientError::InvalidServerProof)?;
+                let official_desktop = std::path::Path::new(r"C:\Program Files\Keyhaven\Keyhaven.exe");
+                let same_process_test = std::env::current_exe().ok().is_some_and(|cur| {
+                    std::fs::canonicalize(&cur).unwrap_or(cur)
+                        == std::fs::canonicalize(&server_peer.exe).unwrap_or_else(|_| server_peer.exe.clone())
+                });
+                let official_ok = server_peer.authenticode_valid
+                    && std::fs::canonicalize(&server_peer.exe)
+                        .unwrap_or_else(|_| server_peer.exe.clone())
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&official_desktop.to_string_lossy());
+                if !same_process_test && !official_ok {
+                    return Err(ClientError::InvalidServerProof);
+                }
                 let (r, w) = tokio::io::split(pipe);
                 (Box::new(r), Box::new(w))
             }

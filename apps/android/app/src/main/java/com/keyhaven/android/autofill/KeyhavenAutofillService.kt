@@ -19,7 +19,14 @@ import com.keyhaven.android.security.AppIdentityVerifier
 data class ParsedLoginStructure(
     val usernameId: AutofillId?,
     val passwordId: AutofillId?,
+    val webOrigin: String?,
+    val hasConflictingWebContext: Boolean,
+)
+
+data class ObservedWebField(
+    val webScheme: String?,
     val webDomain: String?,
+    val isPasswordField: Boolean,
 )
 
 class KeyhavenAutofillService : AutofillService() {
@@ -48,13 +55,17 @@ class KeyhavenAutofillService : AutofillService() {
         }
         val primaryCert = digests.first()
 
-        // Only allowlisted pinned browsers may assert a webDomain; untrusted callers cannot spoof web origins.
-        val webOrigin = parsed.webDomain?.let { domain ->
+        // Only allowlisted pinned browsers may assert an HTTPS webOrigin; HTTP or mixed-origin views fail closed.
+        if (parsed.hasConflictingWebContext) {
+            callback.onSuccess(null)
+            return
+        }
+        val webOrigin = parsed.webOrigin?.let { origin ->
             if (!AppIdentityVerifier.isAllowlistedBrowser(callerPackage, primaryCert, AppIdentityVerifier.defaultPinnedBrowsers())) {
                 callback.onSuccess(null)
                 return
             }
-            "https://$domain"
+            origin
         }
 
         val matches = runCatching {
@@ -97,19 +108,50 @@ class KeyhavenAutofillService : AutofillService() {
     companion object {
         fun defaultPinnedApps(): List<AllowedAppPin> = emptyList()
 
+        fun resolveStrictHttpsWebOrigin(fields: List<ObservedWebField>): String? {
+            val passwordFields = fields.filter { it.isPasswordField }
+            if (passwordFields.isEmpty()) return null
+            val domainNodes = fields.filter { !it.webDomain.isNullOrBlank() }
+            if (domainNodes.isEmpty()) return null
+
+            // Any non-HTTPS scheme (including HTTP downgrade) or conflicting domain across frames aborts.
+            if (domainNodes.any { !it.webScheme.equals("https", ignoreCase = true) }) {
+                return null
+            }
+            val uniqueDomains = domainNodes.mapNotNull { it.webDomain?.trim()?.lowercase() }.toSet()
+            if (uniqueDomains.size != 1) {
+                return null
+            }
+            val singleDomain = uniqueDomains.first()
+            // The password field itself must live under the verified HTTPS domain subtree.
+            val pw = passwordFields.first()
+            if (!pw.webScheme.equals("https", ignoreCase = true) || pw.webDomain?.trim()?.lowercase() != singleDomain) {
+                return null
+            }
+            return "https://$singleDomain"
+        }
+
         fun parseStructure(structure: AssistStructure): ParsedLoginStructure {
             var usernameId: AutofillId? = null
             var passwordId: AutofillId? = null
-            var webDomain: String? = null
+            val observedWeb = mutableListOf<ObservedWebField>()
+            var sawAnyDomain = false
 
-            fun visit(node: AssistStructure.ViewNode) {
-                if (webDomain == null && !node.webDomain.isNullOrBlank()) {
-                    webDomain = node.webDomain
+            fun visit(node: AssistStructure.ViewNode, inheritedScheme: String?, inheritedDomain: String?) {
+                val effectiveDomain = node.webDomain?.takeIf { it.isNotBlank() } ?: inheritedDomain
+                val effectiveScheme = node.webScheme?.takeIf { it.isNotBlank() } ?: inheritedScheme
+                if (!effectiveDomain.isNullOrBlank()) {
+                    sawAnyDomain = true
+                    observedWeb.add(ObservedWebField(effectiveScheme, effectiveDomain, isPasswordField = false))
                 }
+
                 val hints = node.autofillHints ?: emptyArray()
                 val hintLower = (node.hint ?: "").lowercase()
                 if (hints.any { it.contains("password", ignoreCase = true) } || hintLower.contains("password")) {
-                    if (passwordId == null) passwordId = node.autofillId
+                    if (passwordId == null) {
+                        passwordId = node.autofillId
+                        observedWeb.add(ObservedWebField(effectiveScheme, effectiveDomain, isPasswordField = true))
+                    }
                 } else if (
                     hints.any { it.contains("username", ignoreCase = true) || it.contains("email", ignoreCase = true) } ||
                     hintLower.contains("email") ||
@@ -118,14 +160,20 @@ class KeyhavenAutofillService : AutofillService() {
                     if (usernameId == null) usernameId = node.autofillId
                 }
                 for (i in 0 until node.childCount) {
-                    visit(node.getChildAt(i))
+                    visit(node.getChildAt(i), effectiveScheme, effectiveDomain)
                 }
             }
 
             for (w in 0 until structure.windowNodeCount) {
-                visit(structure.getWindowNodeAt(w).rootViewNode)
+                visit(structure.getWindowNodeAt(w).rootViewNode, null, null)
             }
-            return ParsedLoginStructure(usernameId = usernameId, passwordId = passwordId, webDomain = webDomain)
+            val verifiedOrigin = if (sawAnyDomain) resolveStrictHttpsWebOrigin(observedWeb) else null
+            return ParsedLoginStructure(
+                usernameId = usernameId,
+                passwordId = passwordId,
+                webOrigin = verifiedOrigin,
+                hasConflictingWebContext = sawAnyDomain && verifiedOrigin == null,
+            )
         }
     }
 }

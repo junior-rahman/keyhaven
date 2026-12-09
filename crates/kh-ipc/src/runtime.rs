@@ -309,17 +309,21 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
     }
 
     pub fn owner_list_meta(&self) -> Result<Vec<ItemMeta>, VaultError> {
+        self.check_idle_lock();
         let mut st = self.state.lock().unwrap();
-        st.touch();
         let vault = st.vault.as_ref().ok_or(VaultError::Locked)?;
-        vault.list_meta()
+        let out = vault.list_meta()?;
+        st.touch();
+        Ok(out)
     }
 
     pub fn owner_get_item(&self, item_id: &str) -> Result<ItemRecord, VaultError> {
+        self.check_idle_lock();
         let mut st = self.state.lock().unwrap();
-        st.touch();
         let vault = st.vault.as_ref().ok_or(VaultError::Locked)?;
-        vault.get_item(item_id)
+        let out = vault.get_item(item_id)?;
+        st.touch();
+        Ok(out)
     }
 
     pub fn owner_vault_id(&self) -> Option<String> {
@@ -336,6 +340,7 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
 
     /// Reveals a single secret field for the desktop owner, enforcing Strict mode Windows Hello presence.
     pub async fn owner_reveal_secret(&self, item_id: &str, field: &str) -> Result<Zeroizing<String>, String> {
+        self.check_idle_lock();
         let (gate, item_title) = {
             let st = self.state.lock().unwrap();
             let vault = st.vault.as_ref().ok_or_else(|| "vault is locked".to_string())?;
@@ -349,7 +354,7 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         if gate == Gate::Presence {
             let outcome = self
                 .approvals
-                .request(ApprovalRequest {
+                .request_owner_presence(ApprovalRequest {
                     profile: "desktop".into(),
                     action: "reveal",
                     peer: "Keyhaven Desktop".into(),
@@ -781,6 +786,8 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         };
         if matches!(caller, Caller::Ai { .. }) {
             p.payload.created_by = Creator::Ai;
+            p.payload.ai.totp = kh_core::item::Ask::Never;
+            p.payload.ai.reveal = kh_core::item::Ask::Never;
         }
         let create_target = match &p.payload.kind {
             Kind::Login { sites, .. } if !sites.is_empty() => {

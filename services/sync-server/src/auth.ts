@@ -166,7 +166,12 @@ export function authRoutes(db: DatabaseSync, config: SyncServerConfig): Hono<Syn
   const sessionTtl = config.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const approvalTtl = config.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS;
 
-  const rateKey = (route: string, email: string): string => `${route}:${normalizeEmail(email)}`;
+  const rateKey = (route: string, c: { req: { header: (name: string) => string | undefined } }, email: string): string => {
+    const fwd = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+    const realIp = c.req.header('x-real-ip')?.trim();
+    const ip = fwd || realIp || 'local';
+    return `${route}:${ip}:${normalizeEmail(email)}`;
+  };
 
   app.post('/v1/accounts', async (c) => {
     const raw: unknown = await c.req.json().catch(() => null);
@@ -177,6 +182,10 @@ export function authRoutes(db: DatabaseSync, config: SyncServerConfig): Hono<Syn
     const email = normalizeEmail(data.email);
     const existing = db.prepare('SELECT id FROM account WHERE email = ?').get(email) as { id: string } | undefined;
     if (existing) return c.json({ error: 'account_exists' }, 409);
+    const existingVault = db.prepare('SELECT id FROM vault WHERE id = ?').get(data.vaultId) as
+      | { id: string }
+      | undefined;
+    if (existingVault) return c.json({ error: 'vault_exists' }, 409);
 
     const accountId = `acct_${randomUUID()}`;
     const deviceId = `dev_${randomUUID()}`;
@@ -224,7 +233,7 @@ export function authRoutes(db: DatabaseSync, config: SyncServerConfig): Hono<Syn
     if (!parsed.success) return c.json({ error: 'bad_request' }, 400);
 
     const email = normalizeEmail(parsed.data.email);
-    if (!config.authLimiter.checkAndRecord(rateKey('prelogin', email))) {
+    if (!config.authLimiter.checkAndRecord(rateKey('prelogin', c, email))) {
       return c.json({ error: 'rate_limited' }, 429);
     }
 
@@ -241,7 +250,7 @@ export function authRoutes(db: DatabaseSync, config: SyncServerConfig): Hono<Syn
     if (!parsed.success) return c.json({ error: 'bad_request' }, 400);
 
     const email = normalizeEmail(parsed.data.email);
-    if (!config.authLimiter.checkAndRecord(rateKey('login', email))) {
+    if (!config.authLimiter.checkAndRecord(rateKey('login', c, email))) {
       return c.json({ error: 'rate_limited' }, 429);
     }
 
@@ -288,7 +297,7 @@ export function authRoutes(db: DatabaseSync, config: SyncServerConfig): Hono<Syn
     if (!parsed.success) return c.json({ error: 'bad_request' }, 400);
 
     const email = normalizeEmail(parsed.data.email);
-    if (!config.authLimiter.checkAndRecord(rateKey('devices', email))) {
+    if (!config.authLimiter.checkAndRecord(rateKey('devices', c, email))) {
       return c.json({ error: 'rate_limited' }, 429);
     }
 
@@ -347,7 +356,7 @@ export function authRoutes(db: DatabaseSync, config: SyncServerConfig): Hono<Syn
     if (!parsed.success) return c.json({ error: 'bad_request' }, 400);
 
     const email = normalizeEmail(parsed.data.email);
-    if (!config.authLimiter.checkAndRecord(rateKey('recovery', email))) {
+    if (!config.authLimiter.checkAndRecord(rateKey('recovery', c, email))) {
       return c.json({ error: 'rate_limited' }, 429);
     }
 

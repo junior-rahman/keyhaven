@@ -10,7 +10,7 @@ use windows::Win32::Security::WinTrust::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
+use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -81,7 +81,18 @@ pub fn identify(pipe: HANDLE) -> Result<Peer> {
     Ok(Peer { pid, exe, ancestors, authenticode_valid, ancestors_authenticode_valid })
 }
 
+/// Identifies the process hosting the named pipe server from a client pipe handle.
+pub fn identify_pipe_server(pipe: HANDLE) -> Result<Peer> {
+    let mut pid = 0u32;
+    // SAFETY: `pipe` is an open client-end pipe handle owned by the caller, and `pid` is a writable u32.
+    unsafe { GetNamedPipeServerProcessId(pipe, &mut pid)? };
+    let exe = exe_path(pid)?;
+    let authenticode_valid = verify_authenticode(&exe);
+    Ok(Peer { pid, exe, ancestors: Vec::new(), authenticode_valid, ancestors_authenticode_valid: Vec::new() })
+}
+
 /// Walks the process parent chain upward (up to 8 ancestors) using Toolhelp32.
+/// Stops cleanly if any parent PID cannot be opened/queried so dead intermediate processes are never skipped.
 pub fn parent_chain(pid: u32) -> Result<Vec<PathBuf>> {
     let parents = parent_map()?;
     let mut ancestors = Vec::new();
@@ -90,9 +101,10 @@ pub fn parent_chain(pid: u32) -> Result<Vec<PathBuf>> {
         if parent == 0 || ancestors.len() >= 8 {
             break;
         }
-        if let Ok(path) = exe_path(parent) {
-            ancestors.push(path);
-        }
+        let Ok(path) = exe_path(parent) else {
+            break;
+        };
+        ancestors.push(path);
         current = parent;
     }
     Ok(ancestors)

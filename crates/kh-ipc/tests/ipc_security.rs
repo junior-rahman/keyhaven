@@ -628,6 +628,18 @@ async fn extension_reveal_requires_matching_tab_origin_and_respects_strict_mode(
     // owner_reveal_secret enforces Strict mode Windows Hello presence.
     assert!(rt.owner_reveal_secret(&gh_id, "password").await.is_err());
 
+    // Medium #5 regression: "Block AI for 10 minutes" blocks AI, NOT Strict-mode owner copy!
+    let (rt_strict_owner, _, _) = setup_runtime(true, true);
+    rt_strict_owner
+        .owner_update_settings(
+            Settings { locked: false, strict: true, ai_enabled: true, ai_reveal_enabled: false },
+            900,
+        )
+        .unwrap();
+    let owner_item_id = rt_strict_owner.owner_list_meta().unwrap()[0].id.clone();
+    rt_strict_owner.owner_block_ai_for(Duration::from_secs(600));
+    assert!(rt_strict_owner.owner_reveal_secret(&owner_item_id, "password").await.is_ok());
+
     handle.abort();
 }
 

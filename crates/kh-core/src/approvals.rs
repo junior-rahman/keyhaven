@@ -112,9 +112,19 @@ impl<U: Prompt, P: Presence> ApprovalBroker<U, P> {
         if !self.admit(&req.profile) {
             return Outcome::RateLimited; // the caller also raises one "burst blocked" alert and logs it
         }
+        self.run_prompt_and_presence(&req).await
+    }
+
+    /// Strict-mode owner presence check: bypasses AI kill-switch/rate limits while still requiring
+    /// explicit desktop confirmation + Windows Hello presence.
+    pub async fn request_owner_presence(&self, req: ApprovalRequest) -> Outcome {
+        self.run_prompt_and_presence(&req).await
+    }
+
+    async fn run_prompt_and_presence(&self, req: &ApprovalRequest) -> Outcome {
         let _guard = PendingGuard(&self.state);
         let result = timeout(self.limits.ttl, async {
-            if !self.ui.ask(&req).await {
+            if !self.ui.ask(req).await {
                 return Outcome::Denied;
             }
             if self.presence.verify(&req.summary()).await { Outcome::Approved } else { Outcome::Denied }

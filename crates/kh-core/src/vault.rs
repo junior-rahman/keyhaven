@@ -601,6 +601,8 @@ impl Vault {
                 RowCheck::Current => {}
                 other => return Err(VaultError::Integrity { id: name.into(), check: other }),
             }
+        } else if next_manifest.rows.contains_key(name) {
+            return Err(VaultError::Integrity { id: name.into(), check: RowCheck::Missing });
         }
         let ver = existing.map(|d| d.ver + 1).unwrap_or(1);
         let body = serde_json::to_string(&seal(&vault_key, plaintext, &aad::sealed_doc(&self.vault_id, name, ver)))?;

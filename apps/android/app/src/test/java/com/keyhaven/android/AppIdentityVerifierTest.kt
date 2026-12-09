@@ -1,8 +1,12 @@
 package com.keyhaven.android
 
+import com.keyhaven.android.autofill.KeyhavenAutofillService
+import com.keyhaven.android.autofill.ObservedWebField
 import com.keyhaven.android.security.AllowedAppPin
 import com.keyhaven.android.security.AppIdentityVerifier
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,5 +40,28 @@ class AppIdentityVerifierTest {
 
         assertFalse(AppIdentityVerifier.matchNativeApp("com.github.android", rogueCert, pins, null))
         assertFalse(AppIdentityVerifier.matchNativeApp("com.chase.sig.android", rogueCert, pins, dalJson))
+    }
+
+    @Test
+    fun autofillRefusesHttpDowngradeAndCrossOriginWebContext() {
+        assertEquals(
+            "https://github.com",
+            KeyhavenAutofillService.resolveStrictHttpsWebOrigin(
+                listOf(ObservedWebField("https", "github.com", isPasswordField = true)),
+            ),
+        )
+        assertNull(
+            KeyhavenAutofillService.resolveStrictHttpsWebOrigin(
+                listOf(ObservedWebField("http", "github.com", isPasswordField = true)),
+            ),
+        )
+        assertNull(
+            KeyhavenAutofillService.resolveStrictHttpsWebOrigin(
+                listOf(
+                    ObservedWebField("https", "github.com", isPasswordField = false),
+                    ObservedWebField("https", "evil.example", isPasswordField = true),
+                ),
+            ),
+        )
     }
 }

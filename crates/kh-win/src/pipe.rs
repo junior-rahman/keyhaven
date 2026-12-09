@@ -6,9 +6,21 @@ use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToS
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::core::HSTRING;
 
+pub const DEFAULT_PIPE_MAX_INSTANCES: usize = 16;
+
 /// Creates a named pipe server instance whose DACL grants access ONLY to the current user's SID.
 /// When `first_instance` is true, creation fails if a squatter already owns `pipe_name`.
 pub fn create_user_only_pipe(pipe_name: &str, first_instance: bool) -> io::Result<NamedPipeServer> {
+    create_user_only_pipe_with_max(pipe_name, first_instance, DEFAULT_PIPE_MAX_INSTANCES)
+}
+
+/// Creates a named pipe server instance pinned to `max_instances` slots so the owning server can
+/// pre-allocate every instance slot and block same-user secondary `CreateNamedPipeW` hijackers.
+pub fn create_user_only_pipe_with_max(
+    pipe_name: &str,
+    first_instance: bool,
+    max_instances: usize,
+) -> io::Result<NamedPipeServer> {
     let sid = current_user_sid().map_err(|e| io::Error::other(e.to_string()))?;
     // Protected DACL granting Generic All exclusively to the current user SID.
     let sddl = HSTRING::from(format!("D:P(A;;GA;;;{sid})"));
@@ -24,7 +36,7 @@ pub fn create_user_only_pipe(pipe_name: &str, first_instance: bool) -> io::Resul
     };
 
     let mut opts = ServerOptions::new();
-    opts.first_pipe_instance(first_instance).reject_remote_clients(true);
+    opts.first_pipe_instance(first_instance).reject_remote_clients(true).max_instances(max_instances.clamp(1, 254));
     // SAFETY: `sa` points to a valid `SECURITY_ATTRIBUTES` with an initialized `SECURITY_DESCRIPTOR`
     // that stays alive for the synchronous `CreateNamedPipeW` call inside `create_with_security_attributes_raw`.
     let created =
