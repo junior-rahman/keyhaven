@@ -8,7 +8,7 @@ fn fast_kdf() -> KdfParams {
     KdfParams { alg: "argon2id13".into(), passes: 3, memory_kib: 65_536, salt: "EBESExQVFhcYGRobHB0eHw".into() }
 }
 
-const CHROME_CERT: &str = "38918a453d07199354f8b19af05ec6562ced5788a9641e25a934a1a94d8c0f01";
+const CHROME_CERT: &str = "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83";
 const GITHUB_APP_CERT: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const CHASE_APP_CERT: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const ROGUE_CERT: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
@@ -109,6 +109,17 @@ fn ffi_lifecycle_keystore_unlock_chrome_and_app_cert_matching() {
     assert!(psl_isolation.is_empty());
 
     assert!(!is_allowlisted_android_browser("com.rogue.browser".into(), ROGUE_CERT.into()));
+    // Self-signed APK claiming an uninstalled browser (Firefox) fails closed!
+    assert!(!is_allowlisted_android_browser("org.mozilla.firefox".into(), ROGUE_CERT.into()));
+    let rogue_firefox = reopened.match_for_autofill(AndroidAutofillRequest {
+        caller_package: "org.mozilla.firefox".into(),
+        caller_cert_sha256: ROGUE_CERT.into(),
+        web_origin: Some("https://github.com".into()),
+        allowed_apps: allowed_apps.clone(),
+        asset_links_json: None,
+    });
+    assert!(matches!(rogue_firefox, Err(FfiError::Denied { .. })));
+
     let rogue_browser = reopened.match_for_autofill(AndroidAutofillRequest {
         caller_package: "com.rogue.browser".into(),
         caller_cert_sha256: ROGUE_CERT.into(),

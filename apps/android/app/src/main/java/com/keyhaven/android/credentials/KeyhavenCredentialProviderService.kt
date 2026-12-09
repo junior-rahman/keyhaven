@@ -31,11 +31,11 @@ class KeyhavenCredentialProviderService : CredentialProviderService() {
         }
         val pkg = callingApp.packageName
         val digests = AppIdentityVerifier.extractSigningCertDigests(packageManager, pkg)
-        val certHex = digests.firstOrNull()
-        if (certHex == null) {
-            callback.onError(GetCredentialUnknownException("Missing signing certificate"))
+        if (digests.isEmpty() || digests.size > 1) {
+            callback.onError(GetCredentialUnknownException("Missing or ambiguous signing certificate"))
             return
         }
+        val certHex = digests.first()
 
         val origin = callingApp.origin
         val hasPasswordOption = request.beginGetCredentialOptions.any { opt ->

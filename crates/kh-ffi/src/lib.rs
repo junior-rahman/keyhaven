@@ -1,6 +1,8 @@
 mod android_match;
 
-use android_match::{AndroidAppRule, is_allowlisted_browser, match_native_app, verify_asset_links};
+use android_match::{
+    AndroidAppRule, default_pinned_browsers, is_allowlisted_browser, match_native_app, verify_asset_links,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use kh_core::generator::{GeneratorOptions, generate_password as core_generate_password};
 use kh_core::item::{AiPolicy, Creator, ItemPayload, Kind, Match, Secret, SiteRule};
@@ -121,7 +123,7 @@ pub fn verify_asset_links_json(asset_links_json: String, package_name: String, c
 
 #[uniffi::export]
 pub fn is_allowlisted_android_browser(package_name: String, cert_sha256: String) -> bool {
-    is_allowlisted_browser(&package_name, &[], &cert_sha256)
+    is_allowlisted_browser(&package_name, &default_pinned_browsers(), &cert_sha256)
 }
 
 #[uniffi::export]
@@ -278,7 +280,15 @@ impl Vault {
             .collect();
 
         if let Some(ref origin) = req.web_origin {
-            if !is_allowlisted_browser(&req.caller_package, &rules, &req.caller_cert_sha256) {
+            let mut browser_pins = default_pinned_browsers();
+            for custom in &rules {
+                if let Some(existing) = browser_pins.iter_mut().find(|r| r.package_name == custom.package_name) {
+                    existing.cert_sha256_digests = custom.cert_sha256_digests.clone();
+                } else {
+                    browser_pins.push(custom.clone());
+                }
+            }
+            if !is_allowlisted_browser(&req.caller_package, &browser_pins, &req.caller_cert_sha256) {
                 return Err(FfiError::Denied {
                     reason: format!("browser package '{}' failed compatibility allowlist", req.caller_package),
                 });

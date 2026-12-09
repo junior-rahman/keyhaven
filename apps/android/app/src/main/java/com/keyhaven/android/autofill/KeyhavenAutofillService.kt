@@ -42,14 +42,15 @@ class KeyhavenAutofillService : AutofillService() {
         }
 
         val digests = AppIdentityVerifier.extractSigningCertDigests(packageManager, callerPackage)
-        val primaryCert = digests.firstOrNull() ?: run {
+        if (digests.isEmpty() || digests.size > 1) {
             callback.onSuccess(null)
             return
         }
+        val primaryCert = digests.first()
 
-        // Only allowlisted browsers may assert a webDomain; untrusted callers cannot spoof web origins.
+        // Only allowlisted pinned browsers may assert a webDomain; untrusted callers cannot spoof web origins.
         val webOrigin = parsed.webDomain?.let { domain ->
-            if (!AppIdentityVerifier.isAllowlistedBrowser(callerPackage, primaryCert)) {
+            if (!AppIdentityVerifier.isAllowlistedBrowser(callerPackage, primaryCert, AppIdentityVerifier.defaultPinnedBrowsers())) {
                 callback.onSuccess(null)
                 return
             }

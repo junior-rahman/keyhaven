@@ -35,15 +35,41 @@ object AppIdentityVerifier {
         )
     }
 
+    fun defaultPinnedBrowsers(): List<AllowedAppPin> = listOf(
+        AllowedAppPin(
+            "com.android.chrome",
+            listOf("f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"),
+        ),
+        AllowedAppPin(
+            "com.microsoft.emmx",
+            listOf("01e1999710a82c2749b4d50c445dc85d670b6136089d0a766a73827c82a1eac9"),
+        ),
+        AllowedAppPin(
+            "org.mozilla.firefox",
+            listOf("a78b62a5165b4494b2fead9e76a280d22d937fee6251aece599446b2ea319b04"),
+        ),
+        AllowedAppPin(
+            "com.brave.browser",
+            listOf("9c2db70513515fdbfbbc585b3edf3d7123d4dc67c94ffd306361c1d79bbf18ac"),
+        ),
+        AllowedAppPin(
+            "com.sec.android.app.sbrowser",
+            listOf(
+                "34df0e7a9f1cf1892e45c056b4973cd81ccf148a4050d11aea4ac5a65f900a42",
+                "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
+            ),
+        ),
+    )
+
     fun isAllowlistedBrowser(
         packageName: String,
         callerCertSha256: String,
-        pinnedBrowsers: List<AllowedAppPin> = emptyList(),
+        pinnedBrowsers: List<AllowedAppPin> = defaultPinnedBrowsers(),
     ): Boolean {
         if (packageName !in allowlistedBrowsers || normalizeSha256Hex(callerCertSha256) == null) {
             return false
         }
-        val pin = pinnedBrowsers.firstOrNull { it.packageName == packageName } ?: return true
+        val pin = pinnedBrowsers.firstOrNull { it.packageName == packageName } ?: return false
         return pin.certSha256Digests.any { constantTimeDigestEquals(it, callerCertSha256) }
     }
 
@@ -103,11 +129,7 @@ object AppIdentityVerifier {
         }.getOrNull() ?: return emptyList()
 
         val signingInfo = pkgInfo.signingInfo ?: return emptyList()
-        val signatures = if (signingInfo.hasMultipleSigners()) {
-            signingInfo.apkContentsSigners
-        } else {
-            signingInfo.signingCertificateHistory
-        } ?: return emptyList()
+        val signatures = signingInfo.apkContentsSigners ?: return emptyList()
 
         val sha256 = MessageDigest.getInstance("SHA-256")
         return signatures.map { sig ->

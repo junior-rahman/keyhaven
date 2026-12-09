@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppIdentityVerifierTest {
-    private val chromeCert = "38918a453d07199354f8b19af05ec6562ced5788a9641e25a934a1a94d8c0f01"
+    private val chromeCert = "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"
     private val githubCert = "1111111111111111111111111111111111111111111111111111111111111111"
     private val chaseCert = "2222222222222222222222222222222222222222222222222222222222222222"
     private val rogueCert = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -27,6 +27,8 @@ class AppIdentityVerifierTest {
         """.trimIndent()
 
         assertTrue(AppIdentityVerifier.isAllowlistedBrowser("com.android.chrome", chromeCert))
+        assertFalse(AppIdentityVerifier.isAllowlistedBrowser("org.mozilla.firefox", rogueCert))
+        assertFalse(AppIdentityVerifier.isAllowlistedBrowser("com.android.chrome", chromeCert, emptyList()))
         assertFalse(AppIdentityVerifier.isAllowlistedBrowser("com.rogue.browser", rogueCert))
 
         assertTrue(AppIdentityVerifier.matchNativeApp("com.github.android", githubCert, pins, null))

@@ -14,7 +14,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AutofillSecurityInstrumentedTest {
-    private val chromeCert = "38918a453d07199354f8b19af05ec6562ced5788a9641e25a934a1a94d8c0f01"
+    private val chromeCert = "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"
     private val githubCert = "1111111111111111111111111111111111111111111111111111111111111111"
     private val chaseCert = "2222222222222222222222222222222222222222222222222222222222222222"
     private val wrongCert = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
@@ -46,7 +46,13 @@ class AutofillSecurityInstrumentedTest {
                 assetLinksJson: String?,
             ): List<AndroidAutofillMatch> {
                 if (webOrigin != null) {
-                    require(AppIdentityVerifier.isAllowlistedBrowser(callerPackage, callerCertSha256, allowedApps))
+                    require(
+                        AppIdentityVerifier.isAllowlistedBrowser(
+                            callerPackage,
+                            callerCertSha256,
+                            AppIdentityVerifier.defaultPinnedBrowsers(),
+                        ),
+                    )
                     return listOf(AndroidAutofillMatch("1", "GitHub", "juel", "PW-GH"))
                 }
                 require(AppIdentityVerifier.matchNativeApp(callerPackage, callerCertSha256, allowedApps, assetLinksJson))

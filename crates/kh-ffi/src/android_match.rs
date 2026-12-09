@@ -65,15 +65,45 @@ pub fn verify_asset_links(asset_links_json: &str, package_name: &str, cert_sha25
     })
 }
 
-/// Checks whether `package_name` is an allowlisted browser and (if pinned) matches its signing certificate.
+/// Official release APK SHA-256 certificate fingerprints for allowlisted Android browsers.
+pub fn default_pinned_browsers() -> Vec<AndroidAppRule> {
+    vec![
+        AndroidAppRule {
+            package_name: "com.android.chrome".into(),
+            cert_sha256_digests: vec!["f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83".into()],
+        },
+        AndroidAppRule {
+            package_name: "com.microsoft.emmx".into(),
+            cert_sha256_digests: vec!["01e1999710a82c2749b4d50c445dc85d670b6136089d0a766a73827c82a1eac9".into()],
+        },
+        AndroidAppRule {
+            package_name: "org.mozilla.firefox".into(),
+            cert_sha256_digests: vec!["a78b62a5165b4494b2fead9e76a280d22d937fee6251aece599446b2ea319b04".into()],
+        },
+        AndroidAppRule {
+            package_name: "com.brave.browser".into(),
+            cert_sha256_digests: vec!["9c2db70513515fdbfbbc585b3edf3d7123d4dc67c94ffd306361c1d79bbf18ac".into()],
+        },
+        AndroidAppRule {
+            package_name: "com.sec.android.app.sbrowser".into(),
+            cert_sha256_digests: vec![
+                "34df0e7a9f1cf1892e45c056b4973cd81ccf148a4050d11aea4ac5a65f900a42".into(),
+                "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8".into(),
+            ],
+        },
+    ]
+}
+
+/// Checks whether `package_name` is an allowlisted browser AND matches its pinned signing certificate.
+/// Fails closed if `pinned_certs` has no entry for `package_name`.
 pub fn is_allowlisted_browser(package_name: &str, pinned_certs: &[AndroidAppRule], caller_cert_sha256: &str) -> bool {
     if !ALLOWLISTED_BROWSERS.contains(&package_name) || normalize_sha256_hex(caller_cert_sha256).is_none() {
         return false;
     }
-    if let Some(rule) = pinned_certs.iter().find(|r| r.package_name == package_name) {
-        return rule.cert_sha256_digests.iter().any(|d| constant_time_digest_eq(d, caller_cert_sha256));
-    }
-    true
+    let Some(rule) = pinned_certs.iter().find(|r| r.package_name == package_name) else {
+        return false;
+    };
+    rule.cert_sha256_digests.iter().any(|d| constant_time_digest_eq(d, caller_cert_sha256))
 }
 
 /// Checks whether a native Android app matches by package name + SHA-256 signing-cert digest
