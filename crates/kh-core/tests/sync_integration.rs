@@ -203,3 +203,36 @@ fn tampered_ciphertext_and_remote_rollback_are_rejected() {
     assert!(matches!(tamper_err, SyncError::Vault(_)));
     assert_eq!(dev_b.get_item(&id).unwrap().payload.title, "GitHub v2");
 }
+
+#[test]
+fn malicious_server_cannot_resurrect_tombstone_or_rollback_dirty_item() {
+    let created = Vault::create(Store::create_in_memory().unwrap(), "master-pw", Some(fast_kdf())).unwrap();
+    let mut dev_a = created.vault;
+    let vk_b = unwrap_vk_from_header(&dev_a, "master-pw", &created.secret_key);
+    let mut dev_b =
+        Vault::create_synced_replica(Store::create_in_memory().unwrap(), dev_a.header().unwrap(), vk_b).unwrap();
+    let server = FakeSyncServer::new(dev_a.vault_id());
+
+    let id = dev_a.create_item(&sample_login("Banking", "juel", "PW-1")).unwrap().id;
+    sync_vault(&mut dev_a, &server).unwrap();
+    let snapshot_v1 = server.state.lock().unwrap().items.get(&id).unwrap().clone();
+
+    // Advance to ver=2 and sync to both devices.
+    dev_a.update_item(&id, &sample_login("Banking v2", "juel", "PW-2")).unwrap();
+    sync_vault(&mut dev_a, &server).unwrap();
+    sync_vault(&mut dev_b, &server).unwrap();
+
+    // Device B deletes the item locally (ver=3, deleted=true) making it locally_dirty.
+    dev_b.delete_item(&id).unwrap();
+
+    // Malicious server replays old ver=1 ciphertext in dirty pull -> must reject RemoteRollback & keep tombstone!
+    {
+        let mut st = server.state.lock().unwrap();
+        st.head += 1;
+        let next_seq = st.head;
+        st.items.insert(id.clone(), RemoteItem { seq: next_seq, ..snapshot_v1 });
+    }
+    let err = sync_vault(&mut dev_b, &server).unwrap_err();
+    assert!(matches!(err, SyncError::RemoteRollback { .. }));
+    assert!(dev_b.get_item(&id).is_err());
+}

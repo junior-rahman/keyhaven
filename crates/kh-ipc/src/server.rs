@@ -10,8 +10,11 @@ use kh_core::handshake::{client_proof_ok, core_proof};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use zeroize::Zeroizing;
+
+const PREAUTH_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub enum IpcEndpoint {
@@ -158,7 +161,7 @@ where
     let peer_label = peer.exe.file_name().and_then(|s| s.to_str()).unwrap_or("unknown").to_string();
 
     // Step 1: hello.start
-    let Some(start_line) = read_frame(&mut reader, &mut writer).await? else {
+    let Some(start_line) = read_preauth_frame(&mut reader, &mut writer).await? else {
         return Ok(());
     };
     let start_req: RpcRequest = match serde_json::from_str::<RpcRequest>(&start_line) {
@@ -199,19 +202,12 @@ where
         return Ok(());
     }
 
-    let Some((kind, token)) = runtime.profile_auth_info(&start_params.profile) else {
-        write_response(
-            &mut writer,
-            &RpcResponse::err(start_req.id, RpcError::server_error("unknown or disabled profile")),
-        )
-        .await?;
-        return Ok(());
-    };
-    if !allowlist.is_allowed(kind, &peer) {
-        write_response(&mut writer, &RpcResponse::err(start_req.id, RpcError::server_error("unauthorized binary")))
+    let auth = runtime.profile_auth_info(&start_params.profile).filter(|(kind, _)| allowlist.is_allowed(*kind, &peer));
+    let Some((_kind, token)) = auth else {
+        write_response(&mut writer, &RpcResponse::err(start_req.id, RpcError::server_error("authentication failed")))
             .await?;
         return Ok(());
-    }
+    };
 
     let mut core_nonce = [0u8; 32];
     getrandom::fill(&mut core_nonce).expect("operating system randomness");
@@ -220,7 +216,7 @@ where
     write_response(&mut writer, &RpcResponse::ok(start_req.id, serde_json::to_value(start_res).unwrap())).await?;
 
     // Step 2: hello.finish
-    let Some(finish_line) = read_frame(&mut reader, &mut writer).await? else {
+    let Some(finish_line) = read_preauth_frame(&mut reader, &mut writer).await? else {
         return Ok(());
     };
     let finish_req: RpcRequest = match serde_json::from_str::<RpcRequest>(&finish_line) {
@@ -290,6 +286,16 @@ where
             Err(err) => RpcResponse::err(req.id, err),
         };
         write_response(&mut writer, &resp).await?;
+    }
+}
+
+async fn read_preauth_frame<R: tokio::io::AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    reader: &mut R,
+    writer: &mut W,
+) -> io::Result<Option<String>> {
+    match tokio::time::timeout(PREAUTH_READ_TIMEOUT, read_frame(reader, writer)).await {
+        Ok(res) => res,
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "pre-auth handshake timed out")),
     }
 }
 

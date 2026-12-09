@@ -75,11 +75,12 @@ impl PeerAllowlist {
                 if self.browser_ancestors.is_empty() {
                     return true;
                 }
-                peer.ancestors.iter().enumerate().any(|(i, anc)| {
-                    matches_any_exe(anc, &self.browser_ancestors)
-                        && (!self.require_authenticode
-                            || peer.ancestors_authenticode_valid.get(i).copied().unwrap_or(false))
-                })
+                let Some(parent) = peer.ancestors.first() else {
+                    return false;
+                };
+                matches_any_exe(parent, &self.browser_ancestors)
+                    && (!self.require_authenticode
+                        || peer.ancestors_authenticode_valid.first().copied().unwrap_or(false))
             }
         }
     }
@@ -215,7 +216,17 @@ mod tests {
         assert!(!allowlist.is_allowed(ProfileKind::Extension, &native_host_user_browser));
 
         let native_host_unsigned_browser =
-            PeerInfo { ancestors_authenticode_valid: vec![false], ..signed_native_host_valid_browser };
+            PeerInfo { ancestors_authenticode_valid: vec![false], ..signed_native_host_valid_browser.clone() };
         assert!(!allowlist.is_allowed(ProfileKind::Extension, &native_host_unsigned_browser));
+
+        let native_host_spoofed_grandparent = PeerInfo {
+            ancestors: vec![
+                PathBuf::from(r"C:\Users\juel\evil-launcher.exe"),
+                PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            ],
+            ancestors_authenticode_valid: vec![true, true],
+            ..signed_native_host_valid_browser
+        };
+        assert!(!allowlist.is_allowed(ProfileKind::Extension, &native_host_spoofed_grandparent));
     }
 }

@@ -688,7 +688,7 @@ impl Vault {
         }
     }
 
-    /// Verifies ciphertext, checks rollback (unless `force_replace`), and atomically stores a synced item row.
+    /// Verifies ciphertext, checks monotonic version floor (`min_ver`), and atomically stores a synced item row.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_synced_item(
         &mut self,
@@ -698,10 +698,12 @@ impl Vault {
         wrapped_key: &Sealed,
         body: &Sealed,
         deleted: bool,
-        force_replace: bool,
+        min_ver: u64,
     ) -> Result<(), VaultError> {
-        if id.is_empty() || ver == 0 {
-            return Err(VaultError::Validation("invalid synced item metadata"));
+        if id.is_empty() || ver == 0 || ver < min_ver {
+            return Err(VaultError::Corrupt(format!(
+                "rollback refused on {id}: remote ver {ver} < expected {min_ver}"
+            )));
         }
         let _ = self.decrypt_remote_item(id, ver, wrapped_key, body, deleted)?;
 
@@ -711,9 +713,15 @@ impl Vault {
         };
         if let Some(existing) = load_item(self.store.conn(), id)? {
             verify_row_manifest(&next_manifest, &existing)?;
-            if !force_replace && existing.ver > ver {
+            if existing.ver > ver && min_ver >= existing.ver {
                 return Err(VaultError::Corrupt(format!(
                     "rollback refused on {id}: local ver {} > remote ver {ver}",
+                    existing.ver
+                )));
+            }
+            if existing.deleted && !deleted && existing.ver > ver {
+                return Err(VaultError::Corrupt(format!(
+                    "tombstone resurrection refused on {id}: local deleted ver {} > remote ver {ver}",
                     existing.ver
                 )));
             }

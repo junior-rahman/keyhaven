@@ -94,6 +94,14 @@ pub fn sync_vault(vault: &mut Vault, transport: &dyn SyncTransport) -> Result<Sy
 
         if locally_dirty {
             let local = local_opt.expect("checked Some");
+            if synced_ver > 0 && remote.ver <= synced_ver {
+                return Err(SyncError::RemoteRollback {
+                    item_id: remote.id,
+                    local_ver: local.ver,
+                    remote_ver: remote.ver,
+                });
+            }
+            let min_conflict_ver = if synced_ver > 0 { synced_ver.saturating_add(1) } else { 1 };
             // Preserve local edits as a conflict copy before accepting the server's authoritative row.
             let local_payload = if local.deleted { None } else { vault.get_item(&local.id).ok().map(|r| r.payload) };
             let remote_payload =
@@ -111,12 +119,12 @@ pub fn sync_vault(vault: &mut Vault, transport: &dyn SyncTransport) -> Result<Sy
                 &remote.wrapped_key,
                 &remote.body,
                 remote.deleted,
-                true,
+                min_conflict_ver,
             )?;
             report.conflicts_resolved += 1;
         } else {
             if let Some(ref local) = local_opt
-                && local.ver > remote.ver
+                && (local.ver > remote.ver || (local.deleted && !remote.deleted && local.ver == remote.ver))
             {
                 return Err(SyncError::RemoteRollback {
                     item_id: remote.id,
@@ -124,6 +132,7 @@ pub fn sync_vault(vault: &mut Vault, transport: &dyn SyncTransport) -> Result<Sy
                     remote_ver: remote.ver,
                 });
             }
+            let min_ver = local_opt.as_ref().map(|l| l.ver).unwrap_or(1);
             vault.apply_synced_item(
                 &remote.id,
                 remote.seq,
@@ -131,7 +140,7 @@ pub fn sync_vault(vault: &mut Vault, transport: &dyn SyncTransport) -> Result<Sy
                 &remote.wrapped_key,
                 &remote.body,
                 remote.deleted,
-                false,
+                min_ver,
             )?;
         }
 
@@ -169,6 +178,14 @@ pub fn sync_vault(vault: &mut Vault, transport: &dyn SyncTransport) -> Result<Sy
                 }
                 PutResult::Conflict { current } => {
                     let remote = current.ok_or_else(|| SyncError::ConflictUnresolved(row.id.clone()))?;
+                    if synced_ver > 0 && remote.ver <= synced_ver {
+                        return Err(SyncError::RemoteRollback {
+                            item_id: remote.id,
+                            local_ver: row.ver,
+                            remote_ver: remote.ver,
+                        });
+                    }
+                    let min_conflict_ver = if synced_ver > 0 { synced_ver.saturating_add(1) } else { 1 };
                     let local_payload =
                         if row.deleted { None } else { vault.get_item(&row.id).ok().map(|r| r.payload) };
                     let remote_payload = vault.decrypt_remote_item(
@@ -191,7 +208,7 @@ pub fn sync_vault(vault: &mut Vault, transport: &dyn SyncTransport) -> Result<Sy
                         &remote.wrapped_key,
                         &remote.body,
                         remote.deleted,
-                        true,
+                        min_conflict_ver,
                     )?;
                     state.synced_ver.insert(remote.id, remote.ver);
                     state.cursor = state.cursor.max(remote.seq);

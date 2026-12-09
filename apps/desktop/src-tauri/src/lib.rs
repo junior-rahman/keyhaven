@@ -172,6 +172,7 @@ fn vault_create(
 ) -> Result<CreatedVaultResponse, String> {
     let store = Store::create_file(&path).map_err(|e| e.to_string())?;
     let created = state.runtime.owner_create_vault(store, &password, None).map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
     Ok(CreatedVaultResponse {
         vault_id: created.vault_id,
         secret_key_hex: hex::encode(*created.secret_key),
@@ -190,7 +191,10 @@ fn vault_unlock(password: String, secret_key_hex: String, state: tauri::State<'_
     let sk_bytes = Zeroizing::new(hex::decode(secret_key_hex.trim()).map_err(|e| e.to_string())?);
     let sk: [u8; 16] =
         sk_bytes.as_slice().try_into().map_err(|_| "secret key must be 16 bytes (32 hex chars)".to_string())?;
-    state.runtime.owner_unlock(&password, &sk, None).map_err(|e| e.to_string())
+    let min_counter = state.runtime.owner_vault_id().and_then(|vid| read_counter_watermark(&vid));
+    state.runtime.owner_unlock(&password, &sk, min_counter).map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
+    Ok(())
 }
 
 #[tauri::command]
@@ -203,7 +207,10 @@ async fn vault_unlock_hello(state: tauri::State<'_, AppState>) -> Result<(), Str
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "Windows Hello quick unlock cancelled or unavailable".to_string())?;
         let key = derive_device_unlock_key(&sig).map_err(|e| e.to_string())?;
-        state.runtime.owner_unlock_device_key(&key, None).map_err(|e| e.to_string())
+        let min_counter = state.runtime.owner_vault_id().and_then(|vid| read_counter_watermark(&vid));
+        state.runtime.owner_unlock_device_key(&key, min_counter).map_err(|e| e.to_string())?;
+        persist_counter_watermark(&state.runtime);
+        Ok(())
     }
     #[cfg(not(windows))]
     {
@@ -222,7 +229,9 @@ async fn vault_enable_hello(state: tauri::State<'_, AppState>) -> Result<(), Str
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "Windows Hello quick unlock cancelled or unavailable".to_string())?;
         let key = derive_device_unlock_key(&sig).map_err(|e| e.to_string())?;
-        state.runtime.owner_enable_quick_unlock(&key).map_err(|e| e.to_string())
+        state.runtime.owner_enable_quick_unlock(&key).map_err(|e| e.to_string())?;
+        persist_counter_watermark(&state.runtime);
+        Ok(())
     }
     #[cfg(not(windows))]
     {
@@ -233,7 +242,9 @@ async fn vault_enable_hello(state: tauri::State<'_, AppState>) -> Result<(), Str
 
 #[tauri::command]
 fn vault_disable_hello(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    state.runtime.owner_disable_quick_unlock().map_err(|e| e.to_string())
+    state.runtime.owner_disable_quick_unlock().map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
+    Ok(())
 }
 
 #[tauri::command]
@@ -277,18 +288,22 @@ fn item_get(item_id: String, state: tauri::State<'_, AppState>) -> Result<ItemDe
 #[tauri::command]
 fn item_create(payload: ItemPayload, state: tauri::State<'_, AppState>) -> Result<String, String> {
     let rec = state.runtime.owner_create_item(&payload).map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
     Ok(rec.id)
 }
 
 #[tauri::command]
 fn item_update(item_id: String, payload: ItemPayload, state: tauri::State<'_, AppState>) -> Result<u64, String> {
     let rec = state.runtime.owner_update_item(&item_id, &payload).map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
     Ok(rec.ver)
 }
 
 #[tauri::command]
 fn item_delete(item_id: String, state: tauri::State<'_, AppState>) -> Result<u64, String> {
-    state.runtime.owner_delete_item(&item_id).map_err(|e| e.to_string())
+    let counter = state.runtime.owner_delete_item(&item_id).map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
+    Ok(counter)
 }
 
 #[tauri::command]
@@ -311,7 +326,9 @@ fn settings_update(args: SettingsUpdateArgs, state: tauri::State<'_, AppState>) 
             },
             args.idle_lock_secs,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
+    Ok(())
 }
 
 #[tauri::command]
@@ -329,6 +346,7 @@ fn profile_create(
     let created = state.runtime.owner_create_profile(&id, kind, scopes).map_err(|e| e.to_string())?;
     let dir = default_clients_dir();
     let path = write_profile_token_file(&dir, &created.info.id, &created.token_b64).map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
     Ok(CreatedProfileResponse {
         info: created.info,
         token_b64: created.token_b64,
@@ -338,7 +356,9 @@ fn profile_create(
 
 #[tauri::command]
 fn profile_revoke(id: String, state: tauri::State<'_, AppState>) -> Result<bool, String> {
-    state.runtime.owner_revoke_profile(&id).map_err(|e| e.to_string())
+    let ok = state.runtime.owner_revoke_profile(&id).map_err(|e| e.to_string())?;
+    persist_counter_watermark(&state.runtime);
+    Ok(ok)
 }
 
 #[derive(Serialize)]
@@ -398,15 +418,44 @@ fn approval_block_ai(minutes: u64, state: tauri::State<'_, AppState>) {
     }
 }
 
-#[tauri::command]
-fn copy_secret(item_id: String, field: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let rec = state.runtime.owner_get_item(&item_id).map_err(|e| e.to_string())?;
-    let secret = match (&rec.payload.kind, field.as_str()) {
-        (Kind::Login { password: Some(p), .. }, "password") => Zeroizing::new(p.expose().to_string()),
-        (Kind::Login { totp: Some(t), .. }, "totp") => Zeroizing::new(t.expose().to_string()),
-        (Kind::ApiKey { key, .. }, "key" | "api_key") => Zeroizing::new(key.expose().to_string()),
-        _ => return Err("requested secret field not found".into()),
+fn watermark_path(vault_id: &str) -> Option<PathBuf> {
+    let safe_id: String = vault_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    if safe_id.is_empty() {
+        return None;
+    }
+    let state_dir = default_clients_dir().parent().map(|p| p.join("state")).unwrap_or_else(|| PathBuf::from("state"));
+    Some(state_dir.join(format!("{safe_id}.counter")))
+}
+
+fn read_counter_watermark(vault_id: &str) -> Option<u64> {
+    let path = watermark_path(vault_id)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    raw.trim().parse::<u64>().ok()
+}
+
+fn persist_counter_watermark(runtime: &CoreRuntime<TauriPrompt, PlatformPresence>) {
+    let Some((vault_id, counter)) = runtime.owner_manifest_counter() else {
+        return;
     };
+    let Some(path) = watermark_path(&vault_id) else {
+        return;
+    };
+    let next = read_counter_watermark(&vault_id).map_or(counter, |prev| prev.max(counter));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, format!("{next}\n"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[tauri::command]
+async fn copy_secret(item_id: String, field: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let secret = state.runtime.owner_reveal_secret(&item_id, &field).await?;
+    persist_counter_watermark(&state.runtime);
 
     #[cfg(windows)]
     {

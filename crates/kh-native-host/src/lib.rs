@@ -57,20 +57,27 @@ fn default_endpoint() -> Result<IpcEndpoint, String> {
     }
 }
 
-/// Verifies the immediate parent process is an allowlisted Chrome/Edge/Brave browser binary.
+/// Verifies the immediate parent process is an allowlisted, signed Chrome/Edge browser binary.
 pub fn verify_browser_parent() -> Result<(), String> {
     #[cfg(windows)]
     {
-        const ALLOWED: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "chromium.exe"];
+        const ALLOWED_PATHS: &[&str] = &[
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ];
         let chain = kh_win::peer::parent_chain(std::process::id()).map_err(|e| format!("parent lookup failed: {e}"))?;
         let Some(parent) = chain.first() else {
             return Err("missing parent browser process".into());
         };
-        let name = parent.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if ALLOWED.iter().any(|allowed| name.eq_ignore_ascii_case(allowed)) {
+        let parent_canon = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        let parent_str = parent_canon.to_string_lossy();
+        let path_ok = ALLOWED_PATHS.iter().any(|allowed| parent_str.eq_ignore_ascii_case(allowed));
+        if path_ok && kh_win::peer::verify_authenticode(parent) {
             Ok(())
         } else {
-            Err(format!("parent process '{name}' is not an allowlisted browser"))
+            Err(format!("parent process '{parent_str}' is not an allowlisted signed browser"))
         }
     }
     #[cfg(unix)]

@@ -50,8 +50,11 @@ pub fn decide(caller: Caller, item: Option<&ItemPayload>, action: Action, s: &Se
     }
     let releases_secret = matches!(action, Fill | Totp | Reveal);
     match caller {
-        // You, in the app or the extension: free in Standard mode, behind Windows Hello in Strict mode.
-        Caller::Owner | Caller::Extension => Ok(if releases_secret && s.strict { Gate::Presence } else { Gate::Open }),
+        // You, in the app or the extension: free in Standard mode; Strict requires presence on secrets and extension writes.
+        Caller::Owner => Ok(if releases_secret && s.strict { Gate::Presence } else { Gate::Open }),
+        Caller::Extension => {
+            Ok(if s.strict && !matches!(action, Search | ReadMeta) { Gate::Presence } else { Gate::Open })
+        }
 
         // A terminal is not proof that it is you: an AI agent with a shell can run `kh` as well.
         Caller::Cli { console_grant } => {
@@ -148,6 +151,10 @@ mod tests {
             (Caller::Owner, Some(&bank), Reveal, &strict, Ok(Gate::Presence)),
             (Caller::Extension, Some(&bank), Fill, &STD, Ok(Gate::Open)),
             (Caller::Extension, Some(&bank), Fill, &strict, Ok(Gate::Presence)),
+            (Caller::Extension, Some(&bank), Create, &STD, Ok(Gate::Open)),
+            (Caller::Extension, Some(&bank), Create, &strict, Ok(Gate::Presence)),
+            (Caller::Extension, Some(&bank), Update, &STD, Ok(Gate::Open)),
+            (Caller::Extension, Some(&bank), Update, &strict, Ok(Gate::Presence)),
             (Caller::Owner, Some(&bank), Update, &strict, Ok(Gate::Open)),
             // locked beats everything
             (Caller::Owner, Some(&bank), ReadMeta, &locked, Err(Deny::Locked)),

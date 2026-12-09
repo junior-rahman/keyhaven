@@ -4,6 +4,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::core::{Error, HSTRING, Result};
+use zeroize::Zeroizing;
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -25,8 +26,8 @@ pub fn copy_secret_excluded(secret: &str) -> Result<()> {
     // SAFETY: Clipboard is currently open by this thread.
     unsafe { EmptyClipboard()? };
 
-    let utf16: Vec<u16> = secret.encode_utf16().chain(std::iter::once(0)).collect();
-    let utf16_bytes: Vec<u8> = utf16.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let utf16: Zeroizing<Vec<u16>> = Zeroizing::new(secret.encode_utf16().chain(std::iter::once(0)).collect());
+    let utf16_bytes: Zeroizing<Vec<u8>> = Zeroizing::new(utf16.iter().flat_map(|u| u.to_le_bytes()).collect());
     set_format_bytes(CF_UNICODETEXT, &utf16_bytes)?;
 
     let zero_dword = 0u32.to_le_bytes();
@@ -70,11 +71,11 @@ pub fn clear_if_matches(expected: &str) -> Result<bool> {
         }
     }
     // SAFETY: `ptr` is valid for `len` u16 elements while locked.
-    let current = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) });
+    let current = Zeroizing::new(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) }));
     // SAFETY: Matching unlock for the successful `GlobalLock` above.
     let _ = unsafe { GlobalUnlock(hglobal) };
 
-    if current == expected {
+    if current.as_str() == expected {
         // SAFETY: Clipboard is still open by this thread.
         unsafe { EmptyClipboard()? };
         Ok(true)

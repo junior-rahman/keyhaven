@@ -322,6 +322,70 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         vault.get_item(item_id)
     }
 
+    pub fn owner_vault_id(&self) -> Option<String> {
+        let st = self.state.lock().unwrap();
+        st.vault.as_ref().map(|v| v.vault_id().to_string())
+    }
+
+    pub fn owner_manifest_counter(&self) -> Option<(String, u64)> {
+        let st = self.state.lock().unwrap();
+        let vault = st.vault.as_ref()?;
+        let counter = vault.manifest_counter().ok()?;
+        Some((vault.vault_id().to_string(), counter))
+    }
+
+    /// Reveals a single secret field for the desktop owner, enforcing Strict mode Windows Hello presence.
+    pub async fn owner_reveal_secret(&self, item_id: &str, field: &str) -> Result<Zeroizing<String>, String> {
+        let (gate, item_title) = {
+            let st = self.state.lock().unwrap();
+            let vault = st.vault.as_ref().ok_or_else(|| "vault is locked".to_string())?;
+            let rec = vault.get_item(item_id).map_err(|e| e.to_string())?;
+            let policy_settings = st.settings.to_policy_settings(!st.is_unlocked(), st.ai_paused);
+            let gate = decide(Caller::Owner, Some(&rec.payload), Action::Reveal, &policy_settings)
+                .map_err(|e| deny_to_rpc(e).message)?;
+            (gate, sanitize_title(&rec.payload.title))
+        };
+
+        if gate == Gate::Presence {
+            let outcome = self
+                .approvals
+                .request(ApprovalRequest {
+                    profile: "desktop".into(),
+                    action: "reveal",
+                    peer: "Keyhaven Desktop".into(),
+                    item_title: Some(item_title),
+                    target: Some(sanitize_text(field, 32)),
+                    reason_from_ai: None,
+                })
+                .await;
+            if outcome != Outcome::Approved {
+                return Err("approval or Windows Hello presence required".into());
+            }
+        }
+
+        let mut st = self.state.lock().unwrap();
+        let policy_settings = st.settings.to_policy_settings(!st.is_unlocked(), st.ai_paused);
+        let (item_id_logged, out) = {
+            let vault = st.vault.as_ref().ok_or_else(|| "vault is locked".to_string())?;
+            let rec = vault.get_item(item_id).map_err(|e| e.to_string())?;
+            if decide(Caller::Owner, Some(&rec.payload), Action::Reveal, &policy_settings).is_err() {
+                return Err("denied by policy".into());
+            }
+            let sec =
+                extract_field(&rec.payload, field).ok_or_else(|| "requested secret field not found".to_string())?;
+            (rec.id, Zeroizing::new(sec.expose().to_string()))
+        };
+        st.touch();
+        if let Some(vault) = st.vault.as_mut() {
+            let _ = vault.append_audit(serde_json::json!({
+                "type": "owner.copy_secret",
+                "item_id": item_id_logged,
+                "field": sanitize_text(field, 32),
+            }));
+        }
+        Ok(out)
+    }
+
     pub fn owner_create_item(&self, payload: &ItemPayload) -> Result<ItemRecord, VaultError> {
         let mut st = self.state.lock().unwrap();
         st.touch();
@@ -483,16 +547,18 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, RpcError> {
         let p: SearchParams = serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-        let (caller, gate) = {
+        let gate = {
             let mut st = self.state.lock().unwrap();
             if !st.is_unlocked() {
                 return serde_json::to_value(SearchResult { locked: true, items: Vec::new() })
                     .map_err(|e| RpcError::server_error(e.to_string()));
             }
             let (caller, policy_settings) = resolve_caller(&st, profile_id)?;
-            st.touch();
             match decide(caller, None, Action::Search, &policy_settings) {
-                Ok(g) => (caller, g),
+                Ok(g) => {
+                    st.touch();
+                    g
+                }
                 Err(Deny::Locked) => {
                     return serde_json::to_value(SearchResult { locked: true, items: Vec::new() })
                         .map_err(|e| RpcError::server_error(e.to_string()));
@@ -526,7 +592,12 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
             return serde_json::to_value(SearchResult { locked: true, items: Vec::new() })
                 .map_err(|e| RpcError::server_error(e.to_string()));
         }
-        let policy_settings = st.settings.to_policy_settings(false, st.ai_paused);
+        let Ok((caller, policy_settings)) = resolve_caller(&st, profile_id) else {
+            return Err(RpcError::server_error("unknown or disabled profile"));
+        };
+        if decide(caller, None, Action::Search, &policy_settings).is_err() {
+            return Err(RpcError::server_error("denied by policy"));
+        }
         let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
         let metas = vault.list_meta().map_err(|e| RpcError::server_error(e.to_string()))?;
 
@@ -553,8 +624,7 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                 let candidate_url = if sf.starts_with("https://") { sf.clone() } else { format!("https://{sf}") };
                 let site_hit = all_sites.iter().any(|rule| {
                     site_matches(rule, &candidate_url) || rule.url.to_ascii_lowercase().contains(sf.as_str())
-                }) || first_site.as_ref().is_some_and(|u| u.to_ascii_lowercase().contains(sf.as_str()))
-                    || username.as_ref().is_some_and(|u| u.to_ascii_lowercase().contains(sf.as_str()));
+                });
                 if !site_hit {
                     continue;
                 }
@@ -569,9 +639,9 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                     id: rec.id,
                     title: sanitize_title(&rec.payload.title),
                     kind: meta.kind.into(),
-                    username,
-                    site: first_site,
-                    tags: rec.payload.tags,
+                    username: username.map(|u| sanitize_text(&u, 120)),
+                    site: first_site.map(|s| sanitize_text(&s, 200)),
+                    tags: rec.payload.tags.into_iter().take(20).map(|t| sanitize_text(&t, 40)).collect(),
                     favorite: rec.payload.favorite,
                     updated_at: rec.updated_at,
                 });
@@ -596,9 +666,8 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
             serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
 
         let (gate, item_title, site_rules) = {
-            let mut st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap();
             let (caller, policy_settings) = resolve_caller(&st, profile_id)?;
-            st.touch();
             let vault = st.vault.as_ref().ok_or_else(|| RpcError::server_error("vault is locked"))?;
             let rec = match vault.get_item(&p.item_id) {
                 Ok(r) => r,
@@ -626,6 +695,11 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
             return status_json("no_matching_tab");
         }
 
+        let prompt_target = p
+            .tab_origin
+            .clone()
+            .or_else(|| Some(site_rules.iter().map(|s| sanitize_text(&s.url, 100)).collect::<Vec<_>>().join(", ")));
+
         if gate == Gate::Presence {
             let outcome = self
                 .approvals
@@ -634,7 +708,7 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                     action: "fill",
                     peer: peer_label.into(),
                     item_title: Some(item_title),
-                    target: p.tab_origin.clone(),
+                    target: prompt_target,
                     reason_from_ai: Some(p.reason),
                 })
                 .await;
@@ -650,12 +724,25 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         if !st.is_unlocked() {
             return status_json("locked");
         }
-        let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
-        let rec = match vault.get_item(&p.item_id) {
-            Ok(r) => r,
-            Err(VaultError::ItemNotFound(_)) => return status_json("not_found"),
-            Err(e) => return Err(RpcError::server_error(e.to_string())),
+        let Ok((caller, policy_settings)) = resolve_caller(&st, profile_id) else {
+            return status_json("denied");
         };
+        let rec = {
+            let vault = st.vault.as_ref().ok_or_else(|| RpcError::server_error("vault is locked"))?;
+            match vault.get_item(&p.item_id) {
+                Ok(r) => r,
+                Err(VaultError::ItemNotFound(_)) => return status_json("not_found"),
+                Err(e) => return Err(RpcError::server_error(e.to_string())),
+            }
+        };
+        match decide(caller, Some(&rec.payload), Action::Fill, &policy_settings) {
+            Ok(_) => {}
+            Err(Deny::Locked) => return status_json("locked"),
+            Err(Deny::NotFound) => return status_json("not_found"),
+            Err(_) => return status_json("denied"),
+        }
+        st.touch();
+        let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
         let (username, password, sites) = match &rec.payload.kind {
             Kind::Login { username, password, sites, .. } => (username.as_deref(), password.as_ref(), sites.as_slice()),
             _ => return status_json("not_found"),
@@ -687,15 +774,20 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         p.payload.validate().map_err(RpcError::invalid_params)?;
 
         let (caller, gate) = {
-            let mut st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap();
             let (caller, policy_settings) = resolve_caller(&st, profile_id)?;
-            st.touch();
             let gate = decide(caller, None, Action::Create, &policy_settings).map_err(deny_to_rpc)?;
             (caller, gate)
         };
         if matches!(caller, Caller::Ai { .. }) {
             p.payload.created_by = Creator::Ai;
         }
+        let create_target = match &p.payload.kind {
+            Kind::Login { sites, .. } if !sites.is_empty() => {
+                Some(sites.iter().map(|s| sanitize_text(&s.url, 100)).collect::<Vec<_>>().join(", "))
+            }
+            _ => None,
+        };
         if gate == Gate::Presence {
             let outcome = self
                 .approvals
@@ -704,7 +796,7 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                     action: "create",
                     peer: peer_label.into(),
                     item_title: Some(sanitize_title(&p.payload.title)),
-                    target: None,
+                    target: create_target,
                     reason_from_ai: Some(p.reason),
                 })
                 .await;
@@ -717,6 +809,13 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         }
 
         let mut st = self.state.lock().unwrap();
+        let Ok((re_caller, policy_settings)) = resolve_caller(&st, profile_id) else {
+            return create_status_json("denied", None);
+        };
+        if decide(re_caller, None, Action::Create, &policy_settings).is_err() {
+            return create_status_json("denied", None);
+        }
+        st.touch();
         let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
         let created = vault.create_item(&p.payload).map_err(|e| RpcError::server_error(e.to_string()))?;
         create_status_json("created", Some(created.id))
@@ -732,10 +831,9 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
             serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
         p.payload.validate().map_err(RpcError::invalid_params)?;
 
-        let (caller, gate, existing_title, was_ai) = {
-            let mut st = self.state.lock().unwrap();
+        let (caller, gate, existing_title, was_ai, existing_ai) = {
+            let st = self.state.lock().unwrap();
             let (caller, policy_settings) = resolve_caller(&st, profile_id)?;
-            st.touch();
             let vault = st.vault.as_ref().ok_or_else(|| RpcError::server_error("vault is locked"))?;
             let rec = match vault.get_item(&p.item_id) {
                 Ok(r) => r,
@@ -748,11 +846,21 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                 Err(Deny::NotFound) => return status_json("not_found"),
                 Err(_) => return status_json("denied"),
             };
-            (caller, gate, sanitize_title(&rec.payload.title), rec.payload.created_by == Creator::Ai)
+            (caller, gate, sanitize_title(&rec.payload.title), rec.payload.created_by == Creator::Ai, rec.payload.ai)
         };
-        if matches!(caller, Caller::Ai { .. }) || was_ai {
+        if matches!(caller, Caller::Ai { .. }) {
+            p.payload.created_by = Creator::Ai;
+            // An AI caller cannot self-escalate item visibility or fill/totp/reveal policies.
+            p.payload.ai = existing_ai;
+        } else if was_ai {
             p.payload.created_by = Creator::Ai;
         }
+        let update_target = match &p.payload.kind {
+            Kind::Login { sites, .. } if !sites.is_empty() => {
+                Some(sites.iter().map(|s| sanitize_text(&s.url, 100)).collect::<Vec<_>>().join(", "))
+            }
+            _ => None,
+        };
         if gate == Gate::Presence {
             let outcome = self
                 .approvals
@@ -761,7 +869,7 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                     action: "update",
                     peer: peer_label.into(),
                     item_title: Some(existing_title),
-                    target: None,
+                    target: update_target,
                     reason_from_ai: Some(p.reason),
                 })
                 .await;
@@ -774,6 +882,28 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         }
 
         let mut st = self.state.lock().unwrap();
+        let Ok((re_caller, policy_settings)) = resolve_caller(&st, profile_id) else {
+            return status_json("denied");
+        };
+        let existing_rec = {
+            let vault = st.vault.as_ref().ok_or_else(|| RpcError::server_error("vault is locked"))?;
+            match vault.get_item(&p.item_id) {
+                Ok(r) => r,
+                Err(VaultError::ItemNotFound(_)) => return status_json("not_found"),
+                Err(e) => return Err(RpcError::server_error(e.to_string())),
+            }
+        };
+        match decide(re_caller, Some(&existing_rec.payload), Action::Update, &policy_settings) {
+            Ok(_) => {}
+            Err(Deny::Locked) => return status_json("locked"),
+            Err(Deny::NotFound) => return status_json("not_found"),
+            Err(_) => return status_json("denied"),
+        }
+        if matches!(re_caller, Caller::Ai { .. }) {
+            p.payload.created_by = Creator::Ai;
+            p.payload.ai = existing_rec.payload.ai;
+        }
+        st.touch();
         let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
         vault.update_item(&p.item_id, &p.payload).map_err(|e| RpcError::server_error(e.to_string()))?;
         status_json("updated")
@@ -787,10 +917,9 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
     ) -> Result<serde_json::Value, RpcError> {
         let p: RevealRequestParams =
             serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-        let (caller, gate, item_title, site_rules) = {
-            let mut st = self.state.lock().unwrap();
+        let (gate, item_title) = {
+            let st = self.state.lock().unwrap();
             let (caller, policy_settings) = resolve_caller(&st, profile_id)?;
-            st.touch();
             let vault = st.vault.as_ref().ok_or_else(|| RpcError::server_error("vault is locked"))?;
             let rec = match vault.get_item(&p.item_id) {
                 Ok(r) => r,
@@ -816,7 +945,7 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                 Err(Deny::NotFound) => return reveal_json("not_found", None, None),
                 Err(_) => return reveal_json("denied", None, None),
             };
-            (caller, gate, sanitize_title(&rec.payload.title), sites)
+            (gate, sanitize_title(&rec.payload.title))
         };
 
         if gate == Gate::Presence {
@@ -843,14 +972,24 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         if !st.is_unlocked() {
             return reveal_json("locked", None, None);
         }
-        let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
-        let rec = match vault.get_item(&p.item_id) {
-            Ok(r) => r,
-            Err(VaultError::ItemNotFound(_)) => return reveal_json("not_found", None, None),
-            Err(e) => return Err(RpcError::server_error(e.to_string())),
+        let Ok((caller, policy_settings)) = resolve_caller(&st, profile_id) else {
+            return reveal_json("denied", None, None);
         };
+        let rec = {
+            let vault = st.vault.as_ref().ok_or_else(|| RpcError::server_error("vault is locked"))?;
+            match vault.get_item(&p.item_id) {
+                Ok(r) => r,
+                Err(VaultError::ItemNotFound(_)) => return reveal_json("not_found", None, None),
+                Err(e) => return Err(RpcError::server_error(e.to_string())),
+            }
+        };
+        match decide(caller, Some(&rec.payload), Action::Reveal, &policy_settings) {
+            Ok(_) => {}
+            Err(Deny::Locked) => return reveal_json("locked", None, None),
+            Err(Deny::NotFound) => return reveal_json("not_found", None, None),
+            Err(_) => return reveal_json("denied", None, None),
+        }
         if matches!(caller, Caller::Extension) {
-            let _ = site_rules;
             let matched = match (&rec.payload.kind, p.tab_origin.as_deref()) {
                 (Kind::Login { sites, .. }, Some(origin)) => {
                     !sites.is_empty() && sites.iter().any(|r| site_matches(r, origin))
@@ -861,6 +1000,8 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
                 return reveal_json("no_matching_tab", None, None);
             }
         }
+        st.touch();
+        let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
         let value = extract_field(&rec.payload, &p.field);
         let username = if matches!(caller, Caller::Extension) && value.is_some() {
             match &rec.payload.kind {
@@ -890,9 +1031,8 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         let p: TotpRequestParams =
             serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
         let (gate, item_title) = {
-            let mut st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap();
             let (caller, policy_settings) = resolve_caller(&st, profile_id)?;
-            st.touch();
             let vault = st.vault.as_ref().ok_or_else(|| RpcError::server_error("vault is locked"))?;
             let rec = match vault.get_item(&p.item_id) {
                 Ok(r) => r,
@@ -929,12 +1069,25 @@ impl<U: Prompt, P: Presence> CoreRuntime<U, P> {
         }
 
         let mut st = self.state.lock().unwrap();
-        let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
-        let rec = match vault.get_item(&p.item_id) {
-            Ok(r) => r,
-            Err(VaultError::ItemNotFound(_)) => return totp_json("not_found"),
-            Err(e) => return Err(RpcError::server_error(e.to_string())),
+        let Ok((caller, policy_settings)) = resolve_caller(&st, profile_id) else {
+            return totp_json("denied");
         };
+        let rec = {
+            let vault = st.vault.as_ref().ok_or_else(|| RpcError::server_error("vault is locked"))?;
+            match vault.get_item(&p.item_id) {
+                Ok(r) => r,
+                Err(VaultError::ItemNotFound(_)) => return totp_json("not_found"),
+                Err(e) => return Err(RpcError::server_error(e.to_string())),
+            }
+        };
+        match decide(caller, Some(&rec.payload), Action::Totp, &policy_settings) {
+            Ok(_) => {}
+            Err(Deny::Locked) => return totp_json("locked"),
+            Err(Deny::NotFound) => return totp_json("not_found"),
+            Err(_) => return totp_json("denied"),
+        }
+        st.touch();
+        let vault = st.vault.as_mut().ok_or_else(|| RpcError::server_error("vault is locked"))?;
         let has_totp = matches!(&rec.payload.kind, Kind::Login { totp: Some(_), .. });
         let status_str = if has_totp { "approved" } else { "not_found" };
         let _ = vault.append_audit(serde_json::json!({
@@ -1017,6 +1170,10 @@ fn create_status_json(status: &str, item_id: Option<String>) -> Result<serde_jso
 fn reveal_json(status: &str, value: Option<Secret>, username: Option<String>) -> Result<serde_json::Value, RpcError> {
     serde_json::to_value(RevealRequestResult { status: status.into(), value, username })
         .map_err(|e| RpcError::server_error(e.to_string()))
+}
+
+fn sanitize_text(raw: &str, max_chars: usize) -> String {
+    raw.chars().filter(|c| !c.is_control()).take(max_chars).collect()
 }
 
 fn totp_json(status: &str) -> Result<serde_json::Value, RpcError> {

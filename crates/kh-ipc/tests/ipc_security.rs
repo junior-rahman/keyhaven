@@ -587,14 +587,14 @@ async fn extension_reveal_requires_matching_tab_origin_and_respects_strict_mode(
     assert_eq!(ok_fill["username"], "juel");
     assert_eq!(ok_fill["value"], "CANARY-GH-SECRET");
 
-    // Strict mode forces presence gate even for Extension.
+    // Strict mode forces presence gate even for Extension (reveals AND writes).
     rt.owner_update_settings(Settings { locked: false, strict: true, ai_enabled: true, ai_reveal_enabled: false }, 900)
         .unwrap();
     let strict_denied = ext
         .call(
             "reveal.request",
             &RevealRequestParams {
-                item_id: gh_id,
+                item_id: gh_id.clone(),
                 field: "password".into(),
                 reason: "fill".into(),
                 tab_origin: Some("https://github.com".into()),
@@ -604,6 +604,148 @@ async fn extension_reveal_requires_matching_tab_origin_and_respects_strict_mode(
         .unwrap();
     assert_eq!(strict_denied["status"], "denied");
     assert!(!strict_denied.to_string().contains("CANARY-GH-SECRET"));
+
+    let strict_ext_create = ext
+        .call(
+            "item.create",
+            &ItemCreateParams {
+                payload: ItemPayload {
+                    title: "Ext Strict Blocked".into(),
+                    notes: None,
+                    tags: vec![],
+                    favorite: false,
+                    ai: AiPolicy::default(),
+                    created_by: Creator::You,
+                    kind: Kind::Note {},
+                },
+                reason: "save".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(strict_ext_create["status"], "denied");
+
+    // owner_reveal_secret enforces Strict mode Windows Hello presence.
+    assert!(rt.owner_reveal_secret(&gh_id, "password").await.is_err());
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn toctou_revoking_profile_or_updating_ai_policy_is_enforced_after_approval() {
+    use tokio::sync::Notify;
+
+    struct BlockingPrompt {
+        notify: Arc<Notify>,
+        armed: Arc<AtomicBool>,
+    }
+    impl Prompt for BlockingPrompt {
+        async fn ask(&self, _req: &ApprovalRequest) -> bool {
+            if self.armed.load(Ordering::SeqCst) {
+                self.notify.notify_one();
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+            true
+        }
+    }
+    struct AlwaysYes;
+    impl Presence for AlwaysYes {
+        async fn verify(&self, _message: &str) -> bool {
+            true
+        }
+    }
+
+    let created = Vault::create(Store::create_in_memory().unwrap(), "master-pw", Some(fast_kdf())).unwrap();
+    let notify = Arc::new(Notify::new());
+    let armed = Arc::new(AtomicBool::new(false));
+    let rt = Arc::new(CoreRuntime::with_vault(
+        created.vault,
+        BlockingPrompt { notify: notify.clone(), armed: armed.clone() },
+        AlwaysYes,
+        Limits { max_pending: 3, per_window: 10, window: Duration::from_secs(600), ttl: Duration::from_secs(45) },
+        Arc::new(RecordingFillDispatcher::default()),
+    ));
+    let prof = rt
+        .owner_create_profile(
+            "toctou-ai",
+            ProfileKind::Ai,
+            Scopes { read: true, write: true, fill: true, reveal: true },
+        )
+        .unwrap();
+    let item = rt
+        .owner_create_item(&ItemPayload {
+            title: "Vault Item".into(),
+            notes: None,
+            tags: vec![],
+            favorite: false,
+            ai: AiPolicy { visible: true, fill: Ask::Ask, totp: Ask::Never, reveal: Ask::Never },
+            created_by: Creator::You,
+            kind: Kind::Login {
+                username: Some("u".into()),
+                password: Some(Secret::new("CANARY-TOCTOU".into())),
+                sites: vec![SiteRule { url: "https://example.com".into(), matching: Match::Site }],
+                totp: None,
+                history: Vec::new(),
+            },
+        })
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = test_endpoint(dir.path(), "toctou");
+    let server = IpcServer::bind(endpoint.clone(), current_exe_allowlist(), rt.clone()).unwrap();
+    let handle = tokio::spawn(server.serve());
+
+    let mut client = IpcClient::connect(&endpoint, "toctou-ai", &prof.token_b64).await.unwrap();
+
+    // 1. AI item.update cannot escalate ai.reveal from Never -> Ask.
+    let upd: serde_json::Value = client
+        .call(
+            "item.update",
+            &ItemUpdateParams {
+                item_id: item.id.clone(),
+                payload: ItemPayload {
+                    title: "Vault Item".into(),
+                    notes: None,
+                    tags: vec![],
+                    favorite: false,
+                    ai: AiPolicy { visible: true, fill: Ask::Ask, totp: Ask::Ask, reveal: Ask::Ask },
+                    created_by: Creator::You,
+                    kind: Kind::Login {
+                        username: Some("u".into()),
+                        password: Some(Secret::new("CANARY-TOCTOU".into())),
+                        sites: vec![SiteRule { url: "https://example.com".into(), matching: Match::Site }],
+                        totp: None,
+                        history: Vec::new(),
+                    },
+                },
+                reason: "edit".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(upd["status"], "updated");
+    assert_eq!(rt.owner_get_item(&item.id).unwrap().payload.ai.reveal, Ask::Never);
+
+    // 2. If profile is revoked while approval prompt is open, post-approval re-check denies fill.
+    armed.store(true, Ordering::SeqCst);
+    let rt_revoke = rt.clone();
+    let revoker = tokio::spawn(async move {
+        notify.notified().await;
+        let _ = rt_revoke.owner_revoke_profile("toctou-ai");
+    });
+    let fill_res: serde_json::Value = client
+        .call(
+            "fill.request",
+            &FillRequestParams {
+                item_id: item.id.clone(),
+                reason: "Sign in".into(),
+                tab_origin: Some("https://example.com".into()),
+            },
+        )
+        .await
+        .unwrap();
+    revoker.await.unwrap();
+    assert_eq!(fill_res["status"], "denied");
 
     handle.abort();
 }
