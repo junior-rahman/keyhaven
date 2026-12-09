@@ -2067,6 +2067,7 @@ dependencies = [
  "tokio",
  "windows",
  "windows-future",
+ "zeroize",
 ]
 
 [[package]]
