@@ -1,5 +1,7 @@
+#[cfg(unix)]
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use kh_core::approvals::{ApprovalRequest, Limits, Presence, Prompt};
+#[cfg(unix)]
 use kh_core::handshake::client_proof;
 use kh_core::item::{AiPolicy, Ask, Creator, ItemPayload, Kind, Match, Secret, SiteRule};
 use kh_core::keys::KdfParams;
@@ -8,15 +10,16 @@ use kh_core::vault::Vault;
 use kh_ipc::client::{ClientError, IpcClient};
 use kh_ipc::peer::PeerAllowlist;
 use kh_ipc::profiles::{ProfileKind, Scopes};
-use kh_ipc::protocol::{
-    ALLOWED_METHODS, FillRequestParams, MAX_FRAME_BYTES, RevealRequestParams, SearchParams, TotpRequestParams,
-};
+#[cfg(unix)]
+use kh_ipc::protocol::MAX_FRAME_BYTES;
+use kh_ipc::protocol::{ALLOWED_METHODS, FillRequestParams, RevealRequestParams, SearchParams, TotpRequestParams};
 use kh_ipc::runtime::{CoreRuntime, FillDispatcher, FillOutcome};
 use kh_ipc::server::{IpcEndpoint, IpcServer};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use zeroize::Zeroizing;
 

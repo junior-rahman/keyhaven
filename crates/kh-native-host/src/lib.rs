@@ -68,16 +68,31 @@ pub fn verify_browser_parent() -> Result<(), String> {
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
         ];
         let chain = kh_win::peer::parent_chain(std::process::id()).map_err(|e| format!("parent lookup failed: {e}"))?;
-        let Some(parent) = chain.first() else {
+        let Some(first) = chain.first() else {
             return Err("missing parent browser process".into());
         };
-        let parent_canon = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-        let parent_str = parent_canon.to_string_lossy();
-        let path_ok = ALLOWED_PATHS.iter().any(|allowed| parent_str.eq_ignore_ascii_case(allowed));
-        if path_ok && kh_win::peer::verify_authenticode(parent) {
+        let sys_root =
+            std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let cmd_exe = sys_root.join("System32").join("cmd.exe");
+        let first_norm = kh_ipc::peer::strip_windows_verbatim_prefix(
+            &std::fs::canonicalize(first).unwrap_or_else(|_| first.to_path_buf()),
+        );
+        let cmd_norm = kh_ipc::peer::strip_windows_verbatim_prefix(&std::fs::canonicalize(&cmd_exe).unwrap_or(cmd_exe));
+        // Chromium/Edge native-messaging on Windows spawns the host via `System32\cmd.exe /c`.
+        let browser = if first_norm.to_string_lossy().eq_ignore_ascii_case(&cmd_norm.to_string_lossy()) {
+            chain.get(1).ok_or_else(|| "missing browser ancestor behind cmd.exe".to_string())?
+        } else {
+            first
+        };
+        let browser_canon = kh_ipc::peer::strip_windows_verbatim_prefix(
+            &std::fs::canonicalize(browser).unwrap_or_else(|_| browser.to_path_buf()),
+        );
+        let browser_str = browser_canon.to_string_lossy();
+        let path_ok = ALLOWED_PATHS.iter().any(|allowed| browser_str.eq_ignore_ascii_case(allowed));
+        if path_ok && kh_win::peer::verify_authenticode(browser) {
             Ok(())
         } else {
-            Err(format!("parent process '{parent_str}' is not an allowlisted signed browser"))
+            Err(format!("parent process '{browser_str}' is not an allowlisted signed browser"))
         }
     }
     #[cfg(unix)]

@@ -31,6 +31,45 @@ android {
     }
 }
 
+val buildRustFfi = tasks.register<Exec>("buildRustFfi") {
+    onlyIf { !project.hasProperty("skipRustFfi") }
+    val repoRoot = rootProject.projectDir.parentFile.parentFile
+    val jniOutDir = file("src/main/jniLibs")
+    val defaultNdk = System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }
+        ?: System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { "$it/ndk/27.2.12479018" }
+        ?: System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let { "$it/Android/Sdk/ndk/27.2.12479018" }
+        ?: ""
+    workingDir = repoRoot
+    if (defaultNdk.isNotBlank()) {
+        environment("ANDROID_NDK_HOME", defaultNdk)
+    }
+    inputs.files(
+        fileTree(File(repoRoot, "crates/kh-ffi/src")),
+        fileTree(File(repoRoot, "crates/kh-core/src")),
+        File(repoRoot, "Cargo.lock"),
+    )
+    outputs.dir(jniOutDir)
+    commandLine(
+        "cargo",
+        "ndk",
+        "-t",
+        "arm64-v8a",
+        "-t",
+        "x86_64",
+        "-o",
+        jniOutDir.absolutePath,
+        "build",
+        "--release",
+        "--locked",
+        "-p",
+        "kh_ffi",
+    )
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(buildRustFfi)
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.04.01")
     implementation(composeBom)

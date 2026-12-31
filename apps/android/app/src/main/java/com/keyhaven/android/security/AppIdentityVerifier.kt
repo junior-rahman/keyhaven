@@ -1,7 +1,6 @@
 package com.keyhaven.android.security
 
 import android.content.pm.PackageManager
-import org.json.JSONArray
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
@@ -75,29 +74,23 @@ object AppIdentityVerifier {
 
     fun verifyAssetLinks(assetLinksJson: String, packageName: String, callerCertSha256: String): Boolean {
         if (packageName.isBlank() || normalizeSha256Hex(callerCertSha256) == null) return false
-        val statements = runCatching { JSONArray(assetLinksJson) }.getOrNull() ?: return false
-        for (i in 0 until statements.length()) {
-            val st = statements.optJSONObject(i) ?: continue
-            val target = st.optJSONObject("target") ?: continue
-            if (target.optString("namespace") != "android_app") continue
-            if (target.optString("package_name") != packageName) continue
+        val statements = runCatching { MiniJson.parse(assetLinksJson) as? List<*> }.getOrNull() ?: return false
+        for (item in statements) {
+            val st = item as? Map<*, *> ?: continue
+            val target = st["target"] as? Map<*, *> ?: continue
+            if (target["namespace"] != "android_app") continue
+            if (target["package_name"] != packageName) continue
 
-            val relations = st.optJSONArray("relation") ?: continue
-            var hasCredRel = false
-            for (r in 0 until relations.length()) {
-                val rel = relations.optString(r)
-                if (rel == "delegate_permission/common.get_login_creds" ||
+            val relations = st["relation"] as? List<*> ?: continue
+            val hasCredRel = relations.any { rel ->
+                rel == "delegate_permission/common.get_login_creds" ||
                     rel == "delegate_permission/common.handle_all_urls"
-                ) {
-                    hasCredRel = true
-                    break
-                }
             }
             if (!hasCredRel) continue
 
-            val fps = target.optJSONArray("sha256_cert_fingerprints") ?: continue
-            for (f in 0 until fps.length()) {
-                if (constantTimeDigestEquals(fps.optString(f), callerCertSha256)) {
+            val fps = target["sha256_cert_fingerprints"] as? List<*> ?: continue
+            for (fp in fps) {
+                if (fp is String && constantTimeDigestEquals(fp, callerCertSha256)) {
                     return true
                 }
             }
@@ -136,5 +129,126 @@ object AppIdentityVerifier {
             val digest = sha256.digest(sig.toByteArray())
             digest.joinToString("") { byte -> "%02x".format(byte) }
         }
+    }
+}
+
+private class MiniJson(private val src: String) {
+    private var idx = 0
+
+    companion object {
+        fun parse(src: String): Any? {
+            val parser = MiniJson(src)
+            val v = parser.readValue()
+            parser.skipWs()
+            require(parser.idx == src.length) { "Trailing JSON input" }
+            return v
+        }
+    }
+
+    private fun skipWs() {
+        while (idx < src.length && src[idx].isWhitespace()) idx++
+    }
+
+    private fun readValue(): Any? {
+        skipWs()
+        require(idx < src.length) { "Unexpected EOF" }
+        return when (src[idx]) {
+            '{' -> readObject()
+            '[' -> readArray()
+            '"' -> readString()
+            't' -> readLiteral("true", true)
+            'f' -> readLiteral("false", false)
+            'n' -> readLiteral("null", null)
+            else -> readNumber()
+        }
+    }
+
+    private fun readObject(): Map<String, Any?> {
+        idx++
+        skipWs()
+        val out = LinkedHashMap<String, Any?>()
+        if (idx < src.length && src[idx] == '}') {
+            idx++
+            return out
+        }
+        while (true) {
+            skipWs()
+            require(idx < src.length && src[idx] == '"') { "Expected string key" }
+            val key = readString()
+            skipWs()
+            require(idx < src.length && src[idx] == ':') { "Expected ':'" }
+            idx++
+            out[key] = readValue()
+            skipWs()
+            require(idx < src.length) { "Unterminated object" }
+            when (src[idx++]) {
+                '}' -> return out
+                ',' -> continue
+                else -> throw IllegalArgumentException("Expected ',' or '}'")
+            }
+        }
+    }
+
+    private fun readArray(): List<Any?> {
+        idx++
+        skipWs()
+        val out = ArrayList<Any?>()
+        if (idx < src.length && src[idx] == ']') {
+            idx++
+            return out
+        }
+        while (true) {
+            out.add(readValue())
+            skipWs()
+            require(idx < src.length) { "Unterminated array" }
+            when (src[idx++]) {
+                ']' -> return out
+                ',' -> continue
+                else -> throw IllegalArgumentException("Expected ',' or ']'")
+            }
+        }
+    }
+
+    private fun readString(): String {
+        idx++
+        val sb = StringBuilder()
+        while (idx < src.length) {
+            val ch = src[idx++]
+            when (ch) {
+                '"' -> return sb.toString()
+                '\\' -> {
+                    require(idx < src.length) { "Unterminated escape" }
+                    when (val esc = src[idx++]) {
+                        '"', '\\', '/' -> sb.append(esc)
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000C')
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        'u' -> {
+                            require(idx + 4 <= src.length) { "Invalid unicode escape" }
+                            sb.append(src.substring(idx, idx + 4).toInt(16).toChar())
+                            idx += 4
+                        }
+                        else -> throw IllegalArgumentException("Invalid escape: \\$esc")
+                    }
+                }
+                else -> sb.append(ch)
+            }
+        }
+        throw IllegalArgumentException("Unterminated string")
+    }
+
+    private fun readLiteral(lit: String, value: Any?): Any? {
+        require(src.startsWith(lit, idx)) { "Expected $lit" }
+        idx += lit.length
+        return value
+    }
+
+    private fun readNumber(): String {
+        val start = idx
+        while (idx < src.length && src[idx] in "-0123456789+.eE") idx++
+        require(idx > start) { "Unexpected char in JSON" }
+        return src.substring(start, idx)
     }
 }

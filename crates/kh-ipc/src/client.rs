@@ -52,16 +52,26 @@ impl IpcClient {
                 let pipe = ClientOptions::new().open(endpoint.pipe_name())?;
                 let server_peer = kh_win::peer::identify_pipe_server(HANDLE(pipe.as_raw_handle()))
                     .map_err(|_| ClientError::InvalidServerProof)?;
-                let official_desktop = std::path::Path::new(r"C:\Program Files\Keyhaven\Keyhaven.exe");
+                let official_desktop = std::env::var_os("KEYHAVEN_INSTALL_DIR")
+                    .filter(|s| !s.is_empty())
+                    .map(|dir| std::path::PathBuf::from(dir).join("Keyhaven.exe"))
+                    .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files\Keyhaven\Keyhaven.exe"));
+                let server_canon = crate::peer::strip_windows_verbatim_prefix(
+                    &std::fs::canonicalize(&server_peer.exe).unwrap_or_else(|_| server_peer.exe.clone()),
+                );
+                let official_canon = crate::peer::strip_windows_verbatim_prefix(
+                    &std::fs::canonicalize(&official_desktop).unwrap_or(official_desktop),
+                );
                 let same_process_test = std::env::current_exe().ok().is_some_and(|cur| {
-                    std::fs::canonicalize(&cur).unwrap_or(cur)
-                        == std::fs::canonicalize(&server_peer.exe).unwrap_or_else(|_| server_peer.exe.clone())
+                    crate::peer::strip_windows_verbatim_prefix(&std::fs::canonicalize(&cur).unwrap_or(cur))
+                        == server_canon
                 });
-                let official_ok = server_peer.authenticode_valid
-                    && std::fs::canonicalize(&server_peer.exe)
-                        .unwrap_or_else(|_| server_peer.exe.clone())
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(&official_desktop.to_string_lossy());
+                let official_path_ok =
+                    server_canon.to_string_lossy().eq_ignore_ascii_case(&official_canon.to_string_lossy());
+                let pinned_ok = !server_peer.authenticode_valid
+                    && crate::peer::BinaryPinStore::load(&crate::peer::default_pins_path())
+                        .is_ok_and(|pins| pins.verify(&server_peer.exe));
+                let official_ok = official_path_ok && (server_peer.authenticode_valid || pinned_ok);
                 if !same_process_test && !official_ok {
                     return Err(ClientError::InvalidServerProof);
                 }

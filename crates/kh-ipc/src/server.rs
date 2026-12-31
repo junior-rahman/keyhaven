@@ -8,6 +8,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use kh_core::approvals::{Presence, Prompt};
 use kh_core::handshake::{client_proof_ok, core_proof};
 use std::io;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -158,8 +159,8 @@ impl<U: Prompt + 'static, P: Presence + 'static> IpcServer<U, P> {
                 let runtime = self.runtime.clone();
                 let tx_back = tx.clone();
                 tokio::spawn(async move {
-                    let (r, w) = tokio::io::split(server);
-                    let _ = handle_connection(r, w, peer, allowlist, runtime).await;
+                    let (mut r, mut w) = tokio::io::split(server);
+                    let _ = handle_connection(&mut r, &mut w, peer, allowlist, runtime).await;
                     let server = r.unsplit(w);
                     let _ = server.disconnect();
                     let _ = tx_back.try_send(server);

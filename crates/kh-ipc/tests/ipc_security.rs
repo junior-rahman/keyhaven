@@ -7,9 +7,10 @@ use kh_core::vault::Vault;
 use kh_ipc::client::IpcClient;
 use kh_ipc::peer::PeerAllowlist;
 use kh_ipc::profiles::{ProfileKind, Scopes};
+#[cfg(unix)]
+use kh_ipc::protocol::MAX_FRAME_BYTES;
 use kh_ipc::protocol::{
-    ALLOWED_METHODS, FillRequestParams, ItemCreateParams, ItemUpdateParams, MAX_FRAME_BYTES, RevealRequestParams,
-    SearchParams,
+    ALLOWED_METHODS, FillRequestParams, ItemCreateParams, ItemUpdateParams, RevealRequestParams, SearchParams,
 };
 use kh_ipc::runtime::{CoreRuntime, FillDispatcher, FillOutcome};
 use kh_ipc::server::{IpcEndpoint, IpcServer};

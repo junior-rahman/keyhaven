@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/kh",
+      "binaries/kh-native-host",
+      "binaries/keyhaven-mcp"
+    ]
+  }
+}

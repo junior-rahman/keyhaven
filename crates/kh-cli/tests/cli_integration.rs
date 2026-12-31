@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use kh_core::approvals::{ApprovalRequest, Limits, Presence, Prompt};
 use kh_core::item::{AiPolicy, Creator, ItemPayload, Kind, Match, Secret, SiteRule};
 use kh_core::keys::KdfParams;
@@ -29,7 +31,6 @@ fn fast_kdf() -> KdfParams {
     KdfParams { alg: "argon2id13".into(), passes: 3, memory_kib: 65_536, salt: "EBESExQVFhcYGRobHB0eHw".into() }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn cli_commands_roundtrip_and_profile_mutation_is_refused() {
     let dir = tempfile::tempdir().unwrap();

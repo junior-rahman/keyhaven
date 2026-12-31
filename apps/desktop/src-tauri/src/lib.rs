@@ -5,6 +5,8 @@ use kh_core::policy::Settings;
 use kh_core::store::Store;
 use kh_core::vault::{AuditRecord, ItemMeta};
 use kh_ipc::peer::PeerAllowlist;
+#[cfg(windows)]
+use kh_ipc::peer::{BinaryPinStore, default_pins_path};
 use kh_ipc::profiles::{
     ProfileKind, ProfilePublicInfo, Scopes, create_extension_pairing_challenge, default_clients_dir,
     write_profile_token_file,
@@ -336,6 +338,16 @@ fn profiles_list(state: tauri::State<'_, AppState>) -> Result<Vec<ProfilePublicI
     state.runtime.owner_list_profiles().map_err(|e| e.to_string())
 }
 
+fn desktop_clients_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("KEYHAVEN_CLIENTS_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Some(data_dir) = std::env::var_os("KEYHAVEN_DATA_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(data_dir).join("clients");
+    }
+    default_clients_dir()
+}
+
 #[tauri::command]
 fn profile_create(
     id: String,
@@ -344,7 +356,7 @@ fn profile_create(
     state: tauri::State<'_, AppState>,
 ) -> Result<CreatedProfileResponse, String> {
     let created = state.runtime.owner_create_profile(&id, kind, scopes).map_err(|e| e.to_string())?;
-    let dir = default_clients_dir();
+    let dir = desktop_clients_dir();
     let path = write_profile_token_file(&dir, &created.info.id, &created.token_b64).map_err(|e| e.to_string())?;
     persist_counter_watermark(&state.runtime);
     Ok(CreatedProfileResponse {
@@ -383,7 +395,7 @@ fn extension_begin_pairing(
         .runtime
         .owner_create_profile(&id, ProfileKind::Extension, Scopes { read: true, write: true, fill: true, reveal: true })
         .map_err(|e| e.to_string())?;
-    let dir = default_clients_dir();
+    let dir = desktop_clients_dir();
     write_profile_token_file(&dir, &created.info.id, &created.token_b64).map_err(|e| e.to_string())?;
     let challenge = create_extension_pairing_challenge(&dir, &created.info.id, Duration::from_secs(120))
         .map_err(|e| e.to_string())?;
@@ -423,7 +435,7 @@ fn watermark_path(vault_id: &str) -> Option<PathBuf> {
     if safe_id.is_empty() {
         return None;
     }
-    let state_dir = default_clients_dir().parent().map(|p| p.join("state")).unwrap_or_else(|| PathBuf::from("state"));
+    let state_dir = desktop_clients_dir().parent().map(|p| p.join("state")).unwrap_or_else(|| PathBuf::from("state"));
     Some(state_dir.join(format!("{safe_id}.counter")))
 }
 
@@ -474,6 +486,14 @@ async fn copy_secret(item_id: String, field: String, state: tauri::State<'_, App
 }
 
 fn default_ipc_endpoint() -> Result<IpcEndpoint, String> {
+    if let Ok(override_path) = std::env::var("KEYHAVEN_PIPE")
+        && !override_path.trim().is_empty()
+    {
+        #[cfg(windows)]
+        return Ok(IpcEndpoint::named_pipe(override_path));
+        #[cfg(unix)]
+        return Ok(IpcEndpoint::unix(PathBuf::from(override_path)));
+    }
     #[cfg(windows)]
     {
         let name = kh_win::sid::default_pipe_name().map_err(|e| e.to_string())?;
@@ -499,22 +519,47 @@ pub fn run() {
             let runtime =
                 Arc::new(CoreRuntime::new_unloaded(prompt, presence, Limits::default(), Arc::new(NoopFillDispatcher)));
 
-            match default_ipc_endpoint() {
-                Ok(endpoint) => {
-                    match IpcServer::bind(endpoint, PeerAllowlist::default_windows_install(), runtime.clone()) {
-                        Ok(server) => {
-                            tauri::async_runtime::spawn(async move {
-                                let _ = server.serve().await;
-                            });
-                        }
-                        Err(err) => {
-                            eprintln!(
-                                "SECURITY ALERT: failed to bind Keyhaven IPC pipe (possible pre-launch squatter): {err}"
-                            );
-                            let _ = app.emit("ipc:bind_error", err.to_string());
-                        }
+            #[cfg(windows)]
+            let allowlist = {
+                let explicit_install_dir =
+                    std::env::var_os("KEYHAVEN_INSTALL_DIR").filter(|s| !s.is_empty()).map(PathBuf::from);
+                let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from));
+                let program_files = PathBuf::from(r"C:\Program Files\Keyhaven");
+                let mut dirs: Vec<&std::path::Path> = vec![program_files.as_path()];
+                if let Some(dir) = explicit_install_dir.as_deref() {
+                    dirs.push(dir);
+                } else if let Some(dir) = exe_dir.as_deref() {
+                    // Never weaken allowlist paths on default runs, only record missing pins.
+                    dirs.push(dir);
+                }
+                match BinaryPinStore::record_install_dirs(&dirs, &default_pins_path()) {
+                    Ok(pins) => match explicit_install_dir.as_deref() {
+                        Some(dir) => PeerAllowlist::windows_personal_for_dir(dir, pins),
+                        None => PeerAllowlist::default_windows_personal_or_signed(pins),
+                    },
+                    Err(err) => {
+                        eprintln!("Binary pin store unavailable ({err}); enforcing strict signed-only peer check");
+                        PeerAllowlist::default_windows_install()
                     }
                 }
+            };
+            #[cfg(not(windows))]
+            let allowlist = PeerAllowlist::default_windows_install();
+
+            match default_ipc_endpoint() {
+                Ok(endpoint) => match IpcServer::bind(endpoint, allowlist, runtime.clone()) {
+                    Ok(server) => {
+                        tauri::async_runtime::spawn(async move {
+                            let _ = server.serve().await;
+                        });
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "SECURITY ALERT: failed to bind Keyhaven IPC pipe (possible pre-launch squatter): {err}"
+                        );
+                        let _ = app.emit("ipc:bind_error", err.to_string());
+                    }
+                },
                 Err(err) => {
                     eprintln!("Failed to resolve Keyhaven IPC endpoint: {err}");
                 }

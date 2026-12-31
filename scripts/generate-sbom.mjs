@@ -4,8 +4,8 @@
  * and pnpm production (`pnpm -r list --json --depth Infinity --prod`) dependencies.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 
 function parseArgs(argv) {
   let outPath = null;
@@ -20,11 +20,12 @@ function parseArgs(argv) {
   return { outPath };
 }
 
-function runJsonCommand(cmd, args, cwd) {
+function runJsonCommand(cmd, args, cwd, extraOpts = {}) {
   const stdout = execFileSync(cmd, args, {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
+    ...extraOpts,
   });
   return JSON.parse(stdout);
 }
@@ -50,7 +51,10 @@ function collectCargoComponents(repoRoot) {
 }
 
 function collectPnpmComponents(repoRoot) {
-  const projects = runJsonCommand('pnpm', ['-r', 'list', '--json', '--depth', 'Infinity', '--prod'], repoRoot);
+  const projects =
+    process.platform === 'win32'
+      ? runJsonCommand('cmd.exe', ['/d', '/s', '/c', 'pnpm.cmd', '-r', 'list', '--json', '--depth', 'Infinity', '--prod'], repoRoot)
+      : runJsonCommand('pnpm', ['-r', 'list', '--json', '--depth', 'Infinity', '--prod'], repoRoot);
   const byRef = new Map();
 
   const walkNodeMap = (deps) => {
@@ -122,6 +126,7 @@ function main() {
 
   const json = `${JSON.stringify(bom, null, 2)}\n`;
   if (outPath) {
+    mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, json, 'utf8');
     console.error(`Wrote CycloneDX 1.5 SBOM with ${components.length} components to ${outPath}`);
   } else {
