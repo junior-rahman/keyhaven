@@ -1,9 +1,13 @@
 pub mod aead;
 pub mod approvals;
 pub mod audit;
+pub mod generator;
 pub mod handshake;
 pub mod item;
 pub mod keys;
 pub mod manifest;
 pub mod policy;
 pub mod sites;
+pub mod store;
+pub mod sync;
+pub mod vault;

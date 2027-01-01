@@ -1,16 +1,22 @@
-// apps/mcp-server/src/index.ts
-import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { CoreClient } from './core-client.js';
-import { registerFillLogin } from './tools/fill-login.js';
-import { registerSearchItems } from './tools/search-items.js';
+import { LazyCoreClient } from './core-client.js';
+import { createKeyhavenMcpServer } from './server.js';
 
-// Each AI client names its own profile in its MCP config, so it pairs, is scoped and is revoked on its own.
-const core = await CoreClient.connect(process.env.KEYHAVEN_PROFILE ?? 'default');
+async function main(): Promise<void> {
+  const profile = process.env['KEYHAVEN_PROFILE']?.trim();
+  if (!profile) {
+    console.error('KEYHAVEN_PROFILE is required (for example KEYHAVEN_PROFILE=claude-code).');
+    process.exit(1);
+  }
 
-const server = new McpServer({ name: 'keyhaven', version: '0.2.0' });
-registerSearchItems(server, core); // always the same order, so clients can cache the list
-registerFillLogin(server, core);
+  const core = new LazyCoreClient(profile);
+  const server = createKeyhavenMcpServer(core);
 
-await server.connect(new StdioServerTransport());
-console.error('keyhaven-mcp ready'); // stderr only: stdout carries protocol messages
+  await server.connect(new StdioServerTransport());
+  console.error(`keyhaven-mcp ready (profile=${profile})`); // stderr only: stdout carries MCP stdio messages
+}
+
+main().catch((err: unknown) => {
+  console.error('keyhaven-mcp fatal error:', err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

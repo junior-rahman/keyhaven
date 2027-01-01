@@ -1,0 +1,27 @@
+[package]
+name = "kh_native_host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "kh-native-host"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+kh_core = { path = "../kh-core" }
+kh_ipc = { path = "../kh-ipc" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["io-std", "io-util", "macros", "rt-multi-thread"] }
+url = "2.5.9"
+zeroize = "1.9.1"
+
+[target.'cfg(windows)'.dependencies]
+kh_win = { path = "../kh-win" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

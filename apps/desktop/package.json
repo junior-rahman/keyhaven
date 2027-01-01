@@ -1,0 +1,13 @@
+{
+  "name": "@keyhaven/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Keyhaven desktop app UI (hosted by Tauri 2).",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  }
+}

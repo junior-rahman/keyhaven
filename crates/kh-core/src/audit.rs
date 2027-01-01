@@ -1,9 +1,9 @@
 // crates/kh-store/src/audit.rs
 use crate::aead::seal;
-use crate::keys::{derive_subkey, Key};
-use blake2::digest::{consts::U32, KeyInit, Mac};
+use crate::keys::{Key, derive_subkey};
 use blake2::Blake2bMac;
-use rusqlite::{params, Connection};
+use blake2::digest::{KeyInit, Mac, consts::U32};
+use rusqlite::{Connection, params};
 use subtle::ConstantTimeEq;
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -30,12 +30,18 @@ pub struct AuditLog<'a> {
 
 impl<'a> AuditLog<'a> {
     pub fn new(db: &'a Connection, vault_key: &Key) -> Self {
-        Self { db, seal_key: derive_subkey(vault_key, 1, b"KHAUDIT1"), mac_key: derive_subkey(vault_key, 2, b"KHAUDIT1") }
+        Self {
+            db,
+            seal_key: derive_subkey(vault_key, 1, b"KHAUDIT1"),
+            mac_key: derive_subkey(vault_key, 2, b"KHAUDIT1"),
+        }
     }
 
-    fn link(&self, prev: &str, body: &str) -> String {
+    fn link(&self, prev: &str, at: &str, body: &str) -> String {
         let mut mac = Blake2bMac::<U32>::new_from_slice(&self.mac_key[..]).expect("32-byte key");
         mac.update(prev.as_bytes());
+        mac.update(&(at.len() as u64).to_le_bytes());
+        mac.update(at.as_bytes());
         mac.update(body.as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }
@@ -43,28 +49,35 @@ impl<'a> AuditLog<'a> {
     /// Appends one entry. Entries carry ids, tool names and decisions; never a secret value.
     pub fn write(&self, at: &str, entry: &serde_json::Value) -> Result<Head, AuditError> {
         let db_err = |e: rusqlite::Error| AuditError::Db(e.to_string());
-        let body = serde_json::to_string(&seal(&self.seal_key, entry.to_string().as_bytes(), "kh/v1/audit")).expect("plain struct");
+        let body = serde_json::to_string(&seal(&self.seal_key, entry.to_string().as_bytes(), "kh/v1/audit"))
+            .expect("plain struct");
         let prev: Option<String> = self
             .db
             .query_row("SELECT mac FROM audit ORDER BY seq DESC LIMIT 1", [], |r| r.get(0))
             .map(Some)
             .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
             .map_err(db_err)?;
-        let mac = self.link(prev.as_deref().unwrap_or(GENESIS), &body);
-        self.db.execute("INSERT INTO audit (at, body, mac) VALUES (?1, ?2, ?3)", params![at, body, mac]).map_err(db_err)?;
+        let mac = self.link(prev.as_deref().unwrap_or(GENESIS), at, &body);
+        self.db
+            .execute("INSERT INTO audit (at, body, mac) VALUES (?1, ?2, ?3)", params![at, body, mac])
+            .map_err(db_err)?;
         Ok(Head { seq: self.db.last_insert_rowid(), mac })
     }
 
     /// Walks the whole chain, then compares its end with the head saved in the sealed manifest.
     pub fn verify(&self, expected: Option<&Head>) -> Result<(), AuditError> {
         let db_err = |e: rusqlite::Error| AuditError::Db(e.to_string());
-        let mut stmt = self.db.prepare("SELECT seq, body, mac FROM audit ORDER BY seq").map_err(db_err)?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(db_err)?;
+        let mut stmt = self.db.prepare("SELECT seq, at, body, mac FROM audit ORDER BY seq").map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            })
+            .map_err(db_err)?;
         let mut prev = GENESIS.to_string();
         let mut last = None;
         for row in rows {
-            let (seq, body, mac) = row.map_err(db_err)?;
-            if self.link(&prev, &body).as_bytes().ct_eq(mac.as_bytes()).unwrap_u8() != 1 {
+            let (seq, at, body, mac) = row.map_err(db_err)?;
+            if self.link(&prev, &at, &body).as_bytes().ct_eq(mac.as_bytes()).unwrap_u8() != 1 {
                 return Err(AuditError::BrokenAt(seq));
             }
             last = Some(Head { seq, mac: mac.clone() });
@@ -96,5 +109,12 @@ mod tests {
 
         db.execute("UPDATE audit SET body = (SELECT body FROM audit WHERE seq = 1) WHERE seq = 3", []).unwrap();
         assert_eq!(log.verify(head.as_ref()), Err(AuditError::BrokenAt(3)));
+
+        let log2_db = Connection::open_in_memory().unwrap();
+        log2_db.execute_batch("CREATE TABLE audit (seq INTEGER PRIMARY KEY, at TEXT NOT NULL, body TEXT NOT NULL, mac TEXT NOT NULL) STRICT").unwrap();
+        let log2 = AuditLog::new(&log2_db, &Zeroizing::new([9u8; 32]));
+        let h2 = log2.write("2026-11-10T00:00:00Z", &serde_json::json!({ "type": "mcp.call" })).unwrap();
+        log2_db.execute("UPDATE audit SET at = '2026-01-01T00:00:00Z' WHERE seq = 1", []).unwrap();
+        assert_eq!(log2.verify(Some(&h2)), Err(AuditError::BrokenAt(1)));
     }
 }
