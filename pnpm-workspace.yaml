@@ -7,3 +7,7 @@ minimumReleaseAge: 10080
 
 # No dependency may run install scripts unless it is listed here.
 onlyBuiltDependencies: []
+
+# GHSA-fchq-xxfc-3c5m: @modelcontextprotocol/node also pulls in hono, so pin every copy to the fixed version.
+overrides:
+  hono: 4.13.26
